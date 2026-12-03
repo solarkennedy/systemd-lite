@@ -29,8 +29,6 @@ mod unix_common;
 pub use drop_privileges::*;
 pub use eventfd::*;
 pub use subreaper::*;
-pub mod grnam;
-pub mod pwnam;
 
 //#[cfg(feature = "cgroups")]
 pub mod cgroups;

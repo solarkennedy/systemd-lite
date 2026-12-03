@@ -145,55 +145,46 @@ impl From<ParsedSingleSocketConfig> for SingleSocketConfig {
 impl std::convert::TryFrom<ParsedExecSection> for ExecConfig {
     type Error = String;
     fn try_from(parsed: ParsedExecSection) -> Result<ExecConfig, String> {
-        let uid = if let Some(user) = &parsed.user {
-            if let Ok(uid) = user.parse::<u32>() {
-                Some(nix::unistd::Uid::from_raw(uid))
-            } else {
-                if let Ok(pwentry) = crate::platform::pwnam::getpwnam_r(&user)
-                    .map_err(|e| ParsingErrorReason::Generic(e))
-                {
-                    Some(pwentry.uid)
-                } else {
-                    return Err(format!("Couldnt get uid for username: {}", user));
+        // Like systemd: with User= but no Group=, use the user's primary group.
+        let (uid, user_gid) = match &parsed.user {
+            Some(user) => {
+                let entry = match user.parse::<u32>() {
+                    Ok(uid) => nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid)),
+                    Err(_) => nix::unistd::User::from_name(user),
+                }
+                .map_err(|e| format!("Looking up user {}: {}", user, e))?;
+                match (entry, user.parse::<u32>()) {
+                    (Some(entry), _) => (entry.uid, Some(entry.gid)),
+                    // a numeric uid without a passwd entry is allowed
+                    (None, Ok(uid)) => (nix::unistd::Uid::from_raw(uid), None),
+                    (None, Err(_)) => return Err(format!("No such user: {}", user)),
                 }
             }
-        } else {
-            None
+            None => (nix::unistd::getuid(), None),
         };
-        let uid = uid.unwrap_or(nix::unistd::getuid());
 
-        let gid = if let Some(group) = &parsed.group {
+        let resolve_group = |group: &str| -> Result<nix::unistd::Gid, String> {
             if let Ok(gid) = group.parse::<u32>() {
-                Some(nix::unistd::Gid::from_raw(gid))
-            } else {
-                if let Ok(groupentry) = crate::platform::grnam::getgrnam_r(&group)
-                    .map_err(|e| ParsingErrorReason::Generic(e))
-                {
-                    Some(groupentry.gid)
-                } else {
-                    return Err(format!("Couldnt get gid for groupname: {}", group));
-                }
+                return Ok(nix::unistd::Gid::from_raw(gid));
             }
-        } else {
-            None
+            match nix::unistd::Group::from_name(group) {
+                Ok(Some(entry)) => Ok(entry.gid),
+                Ok(None) => Err(format!("No such group: {}", group)),
+                Err(e) => Err(format!("Looking up group {}: {}", group, e)),
+            }
         };
-        let gid = gid.unwrap_or(nix::unistd::getgid());
 
-        let mut supp_gids = Vec::new();
-        for group in &parsed.supplementary_groups {
-            let gid = if let Ok(gid) = group.parse::<u32>() {
-                nix::unistd::Gid::from_raw(gid)
-            } else {
-                if let Ok(groupentry) = crate::platform::grnam::getgrnam_r(&group)
-                    .map_err(|e| ParsingErrorReason::Generic(e))
-                {
-                    groupentry.gid
-                } else {
-                    return Err(format!("Couldnt get gid for groupname: {}", group));
-                }
-            };
-            supp_gids.push(gid);
-        }
+        let gid = match &parsed.group {
+            Some(group) => resolve_group(group)?,
+            None => user_gid.unwrap_or_else(nix::unistd::getgid),
+        };
+
+        let supp_gids = parsed
+            .supplementary_groups
+            .iter()
+            .map(|g| resolve_group(g))
+            .collect::<Result<Vec<_>, _>>()?;
+
         Ok(ExecConfig {
             user: uid,
             group: gid,
@@ -205,34 +196,32 @@ impl std::convert::TryFrom<ParsedExecSection> for ExecConfig {
     }
 }
 
+/// Turn unit names into ids, dropping kinds systemd-lite doesn't run (.mount, .timer,
+/// .slice, ...). In a container those are handled by the runtime or not needed, so a
+/// dependency on one is treated as satisfied.
+fn supported_ids(names: Vec<String>) -> Vec<UnitId> {
+    names
+        .into_iter()
+        .filter_map(|name| match name.as_str().try_into() {
+            Ok(id) => Some(id),
+            Err(_) => {
+                log::debug!("Ignoring dependency on unsupported unit type: {}", name);
+                None
+            }
+        })
+        .collect()
+}
+
 fn make_common_from_parsed(
     unit: ParsedUnitSection,
     install: ParsedInstallSection,
 ) -> Result<Common, String> {
-    let mut wants = Vec::new();
-    for name in unit.wants {
-        wants.push(name.as_str().try_into()?);
-    }
-    let mut requires = Vec::new();
-    for name in unit.requires {
-        requires.push(name.as_str().try_into()?);
-    }
-    let mut wanted_by = Vec::new();
-    for name in install.wanted_by {
-        wanted_by.push(name.as_str().try_into()?);
-    }
-    let mut required_by = Vec::new();
-    for name in install.required_by {
-        required_by.push(name.as_str().try_into()?);
-    }
-    let mut after = Vec::new();
-    for name in unit.after {
-        after.push(name.as_str().try_into()?);
-    }
-    let mut before = Vec::new();
-    for name in unit.before {
-        before.push(name.as_str().try_into()?);
-    }
+    let wants = supported_ids(unit.wants);
+    let requires = supported_ids(unit.requires);
+    let wanted_by = supported_ids(install.wanted_by);
+    let required_by = supported_ids(install.required_by);
+    let after = supported_ids(unit.after);
+    let before = supported_ids(unit.before);
 
     let mut refs_by_name = Vec::new();
     refs_by_name.extend(wants.iter().cloned());

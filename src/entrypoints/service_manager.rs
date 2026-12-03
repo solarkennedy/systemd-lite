@@ -224,8 +224,13 @@ fn prepare_runtimeinfo(conf: &config::Config, dry_run: bool) -> runtime_info::Ar
     let unit_table = unit_table;
 
     if dry_run {
-        warn!("Exit after loading because --dry-run was passed");
-        unrecoverable_error("Started as dry-run".into());
+        let mut names: Vec<_> = unit_table.keys().map(|id| id.name.clone()).collect();
+        names.sort();
+        println!("{} units would be started for {}:", names.len(), conf.target_unit);
+        for name in names {
+            println!("  {}", name);
+        }
+        std::process::exit(0);
     }
 
     let pid_table = Mutex::new(std::collections::HashMap::new());

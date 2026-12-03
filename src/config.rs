@@ -229,11 +229,11 @@ pub fn load_config(config_path: &Option<PathBuf>) -> (LoggingConfig, Result<Conf
     });
 
     let config = Config {
-        unit_dirs: unit_dirs.unwrap_or_else(|| vec![PathBuf::from("./unitfiles")]),
+        unit_dirs: unit_dirs.unwrap_or_else(crate::units::default_unit_dirs),
         target_unit: target_unit.unwrap_or("default.target".to_owned()),
 
         notification_sockets_dir: notification_sockets_dir
-            .unwrap_or_else(|| PathBuf::from("./notifications")),
+            .unwrap_or_else(|| PathBuf::from("/run/systemd-lite/notify")),
 
         self_path: self_path.unwrap_or_else(|| {
             std::env::current_exe()

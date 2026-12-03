@@ -4,69 +4,14 @@ use crate::runtime_info::*;
 use crate::units;
 
 use std::collections::HashMap;
-use std::convert::TryInto;
-use std::fs;
 use std::path::PathBuf;
 
-fn find_new_unit_path(unit_dirs: &[PathBuf], find_name: &str) -> Result<Option<PathBuf>, String> {
-    for dir in unit_dirs {
-        for entry in
-            fs::read_dir(dir).map_err(|e| format!("Error while opening dir {:?}: {}", dir, e))?
-        {
-            let entry = entry.unwrap();
-            let meta = entry.metadata().unwrap();
-            if meta.file_type().is_file() {
-                if entry.file_name() == find_name {
-                    return Ok(Some(entry.path()));
-                }
-            }
-            if meta.file_type().is_dir() {
-                if let Some(p) = find_new_unit_path(&[entry.path()], find_name)? {
-                    return Ok(Some(p));
-                }
-            }
-        }
-    }
-
-    Ok(None)
-}
-
-/// Loads a unit with a given name. It searches all pathes recursively until it finds a file with a matching name
+/// Loads a unit with a given name from the unit search path.
 pub fn load_new_unit(unit_dirs: &[PathBuf], find_name: &str) -> Result<units::Unit, String> {
-    if let Some(unit_path) = find_new_unit_path(unit_dirs, find_name)? {
-        let content = fs::read_to_string(&unit_path).map_err(|e| {
-            format!(
-                "{}",
-                units::ParsingError::new(
-                    units::ParsingErrorReason::from(Box::new(e)),
-                    unit_path.clone()
-                )
-            )
-        })?;
-        let parsed = units::parse_file(&content)
-            .map_err(|e| format!("{}", units::ParsingError::new(e, unit_path.clone())))?;
-        let unit = if find_name.ends_with(".service") {
-            units::parse_service(parsed, &unit_path)
-                .map_err(|e| format!("{}", units::ParsingError::new(e, unit_path)))?
-                .try_into()?
-        } else if find_name.ends_with(".socket") {
-            units::parse_socket(parsed, &unit_path)
-                .map_err(|e| format!("{}", units::ParsingError::new(e, unit_path)))?
-                .try_into()?
-        } else if find_name.ends_with(".target") {
-            units::parse_target(parsed, &unit_path)
-                .map_err(|e| format!("{}", units::ParsingError::new(e, unit_path)))?
-                .try_into()?
-        } else {
-            return Err(format!(
-                "File suffix not recognized for file {:?}",
-                unit_path
-            ));
-        };
-
-        Ok(unit)
-    } else {
-        Err(format!("Cannot find unit file for unit: {}", find_name))
+    match units::UnitSearchPath::new(unit_dirs).lookup(find_name) {
+        units::Lookup::Found { path, name } => units::parse_unit_file(&path, &name),
+        units::Lookup::Masked => Err(format!("Unit {} is masked", find_name)),
+        units::Lookup::NotFound => Err(format!("Cannot find unit file for unit: {}", find_name)),
     }
 }
 

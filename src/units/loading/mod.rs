@@ -1,11 +1,13 @@
 mod dependency_resolving;
+mod search_path;
 pub use dependency_resolving::*;
-use log::trace;
+pub use search_path::*;
+use log::{debug, error, info, trace, warn};
 
 use crate::runtime_info::*;
 use crate::units::*;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::convert::TryInto;
 use std::path::PathBuf;
 
@@ -44,32 +46,118 @@ impl std::convert::From<ParsingError> for LoadingError {
     }
 }
 
+/// Load the units needed to reach `target_unit`, the way systemd does: starting from the
+/// target, look each unit up in the search path and follow its `Wants=`/`Requires=` (from
+/// the file and from `.wants/`/`.requires/` directories). Sockets pull in the service they
+/// activate and vice versa. `[Install]` sections are not followed; only the symlinks that
+/// `systemctl enable` made from them count.
+///
+/// A unit that is masked, missing, of an unsupported type or fails to parse is left out
+/// with a log message, and dependencies on it are dropped. Only the target itself is
+/// required to load.
 pub fn load_all_units(
     paths: &[PathBuf],
     target_unit: &str,
 ) -> Result<HashMap<UnitId, Unit>, LoadingError> {
-    let mut service_unit_table = HashMap::new();
-    let mut socket_unit_table = HashMap::new();
-    let mut target_unit_table = HashMap::new();
-    for path in paths {
-        parse_all_units(
-            &mut service_unit_table,
-            &mut socket_unit_table,
-            &mut target_unit_table,
-            path,
-        )?;
+    let search = UnitSearchPath::new(paths);
+    debug!("Unit search path: {:?}", search.dirs());
+
+    let mut unit_table: HashMap<UnitId, Unit> = HashMap::new();
+    let mut aliases: HashMap<String, String> = HashMap::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut queue: VecDeque<String> = VecDeque::from([target_unit.to_owned()]);
+
+    while let Some(name) = queue.pop_front() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let is_target = name == target_unit;
+        let fail = |msg: String| -> Result<(), LoadingError> {
+            if is_target {
+                Err(LoadingError::Dependency(msg.into()))
+            } else {
+                Ok(())
+            }
+        };
+        if TryInto::<UnitId>::try_into(name.as_str()).is_err() {
+            debug!("Skipping {}: unit type not supported", name);
+            fail(format!("Unit type of {} is not supported", name))?;
+            continue;
+        }
+        let (path, canonical) = match search.lookup(&name) {
+            Lookup::Found { path, name } => (path, name),
+            Lookup::Masked => {
+                info!("Skipping {}: masked", name);
+                fail(format!("Unit {} is masked", name))?;
+                continue;
+            }
+            Lookup::NotFound => {
+                debug!("Skipping {}: no unit file found", name);
+                fail(format!("Unit {} not found in {:?}", name, search.dirs()))?;
+                continue;
+            }
+        };
+
+        // Dependency directories of the requested name and (for aliases) the real one.
+        let mut wants = search.dependency_dir_entries(&name, "wants");
+        let mut requires = search.dependency_dir_entries(&name, "requires");
+        if canonical != name {
+            trace!("{} is an alias of {}", name, canonical);
+            aliases.insert(name.clone(), canonical.clone());
+            wants.extend(search.dependency_dir_entries(&canonical, "wants"));
+            requires.extend(search.dependency_dir_entries(&canonical, "requires"));
+            if !seen.insert(canonical.clone()) {
+                // already loaded under its real name; just attach the extra dependencies
+                if let Some(unit) = unit_table.values_mut().find(|u| u.id.name == canonical) {
+                    add_dependency_dir_entries(unit, wants, requires);
+                }
+                continue;
+            }
+        }
+
+        let mut unit = match parse_unit_file(&path, &canonical) {
+            Ok(unit) => unit,
+            Err(e) => {
+                error!("Skipping {}: {}", canonical, e);
+                fail(e)?;
+                continue;
+            }
+        };
+        trace!("Loaded {} from {:?}", canonical, path);
+
+        // [Install] is for `systemctl enable`, not a runtime dependency.
+        unit.common.dependencies.wanted_by.clear();
+        unit.common.dependencies.required_by.clear();
+        add_dependency_dir_entries(&mut unit, wants, requires);
+
+        let deps = &unit.common.dependencies;
+        queue.extend(deps.wants.iter().map(|id| id.name.clone()));
+        queue.extend(deps.requires.iter().map(|id| id.name.clone()));
+        match &unit.specific {
+            Specific::Socket(sock) => {
+                queue.extend(sock.conf.services.iter().map(|id| id.name.clone()));
+                queue.push_back(format!("{}.service", unit.id.name_without_suffix()));
+            }
+            Specific::Service(srvc) => {
+                queue.extend(srvc.conf.sockets.iter().map(|id| id.name.clone()));
+            }
+            Specific::Target(_) => {}
+        }
+        unit_table.insert(unit.id.clone(), unit);
     }
 
-    let mut unit_table = std::collections::HashMap::new();
-    unit_table.extend(service_unit_table);
-    unit_table.extend(socket_unit_table);
-    unit_table.extend(target_unit_table);
+    resolve_aliases(&mut unit_table, &aliases);
+    drop_missing_references(&mut unit_table);
 
     trace!("Units found: {}", unit_table.len());
 
     fill_dependencies(&mut unit_table).map_err(|e| LoadingError::Dependency(e.into()))?;
 
-    prune_units(target_unit, &mut unit_table).unwrap();
+    let target_name = aliases
+        .get(target_unit)
+        .map(String::as_str)
+        .unwrap_or(target_unit);
+    prune_units(target_name, &mut unit_table).map_err(|e| LoadingError::Dependency(e.into()))?;
     trace!("Finished pruning units");
 
     let removed_ids = prune_unused_sockets(&mut unit_table);
@@ -78,6 +166,82 @@ pub fn load_all_units(
     cleanup_removed_ids(&mut unit_table, &removed_ids);
 
     Ok(unit_table)
+}
+
+fn add_dependency_dir_entries(unit: &mut Unit, wants: Vec<String>, requires: Vec<String>) {
+    let to_ids = |names: Vec<String>| -> Vec<UnitId> {
+        names
+            .iter()
+            .filter_map(|n| n.as_str().try_into().ok())
+            .collect()
+    };
+    let wants = to_ids(wants);
+    let requires = to_ids(requires);
+    unit.common.unit.refs_by_name.extend(wants.iter().cloned());
+    unit.common.unit.refs_by_name.extend(requires.iter().cloned());
+    unit.common.dependencies.wants.extend(wants);
+    unit.common.dependencies.requires.extend(requires);
+    unit.dedup_dependencies();
+}
+
+/// Rewrite references to an alias (`default.target`) into the real unit (`multi-user.target`).
+fn resolve_aliases(units: &mut UnitTable, aliases: &HashMap<String, String>) {
+    if aliases.is_empty() {
+        return;
+    }
+    let fix = |ids: &mut Vec<UnitId>| {
+        for id in ids.iter_mut() {
+            if let Some(real) = aliases.get(&id.name) {
+                id.name = real.clone();
+            }
+        }
+    };
+    for unit in units.values_mut() {
+        let deps = &mut unit.common.dependencies;
+        fix(&mut deps.wants);
+        fix(&mut deps.requires);
+        fix(&mut deps.wanted_by);
+        fix(&mut deps.required_by);
+        fix(&mut deps.after);
+        fix(&mut deps.before);
+        fix(&mut unit.common.unit.refs_by_name);
+        match &mut unit.specific {
+            Specific::Socket(sock) => fix(&mut sock.conf.services),
+            Specific::Service(srvc) => fix(&mut srvc.conf.sockets),
+            Specific::Target(_) => {}
+        }
+        unit.dedup_dependencies();
+    }
+}
+
+/// Drop references to units that weren't loaded. Ordering against an absent unit is
+/// meaningless and wanting one is allowed to fail; requiring one would make systemd fail
+/// the requiring unit, which we only warn about for now.
+fn drop_missing_references(units: &mut UnitTable) {
+    let present: HashSet<UnitId> = units.keys().cloned().collect();
+    for unit in units.values_mut() {
+        let name = unit.id.name.clone();
+        let deps = &mut unit.common.dependencies;
+        for id in deps.requires.iter().filter(|id| !present.contains(*id)) {
+            warn!("{} requires {}, which is not loaded; ignoring", name, id.name);
+        }
+        for list in [
+            &mut deps.wants,
+            &mut deps.requires,
+            &mut deps.wanted_by,
+            &mut deps.required_by,
+            &mut deps.after,
+            &mut deps.before,
+        ] {
+            list.retain(|id| present.contains(id));
+        }
+        unit.common.unit.refs_by_name.retain(|id| present.contains(id));
+        match &mut unit.specific {
+            Specific::Socket(sock) => sock.conf.services.retain(|id| present.contains(id)),
+            Specific::Service(srvc) => srvc.conf.sockets.retain(|id| present.contains(id)),
+            Specific::Target(_) => {}
+        }
+    }
 }
 
 fn cleanup_removed_ids(
@@ -108,56 +272,4 @@ fn prune_unused_sockets(sockets: &mut UnitTable) -> Vec<UnitId> {
         sockets.remove(id);
     }
     ids_to_remove
-}
-
-fn parse_all_units(
-    services: &mut std::collections::HashMap<UnitId, Unit>,
-    sockets: &mut std::collections::HashMap<UnitId, Unit>,
-    targets: &mut std::collections::HashMap<UnitId, Unit>,
-    path: &PathBuf,
-) -> Result<(), ParsingError> {
-    let files = get_file_list(path)
-        .map_err(|e| ParsingError::new(ParsingErrorReason::from(e), path.clone()))?;
-    for entry in files {
-        if entry.path().is_dir() {
-            parse_all_units(services, sockets, targets, path)?;
-        } else {
-            let raw = std::fs::read_to_string(&entry.path()).map_err(|e| {
-                ParsingError::new(ParsingErrorReason::from(Box::new(e)), path.clone())
-            })?;
-
-            let parsed_file = parse_file(&raw)
-                .map_err(|e| ParsingError::new(ParsingErrorReason::from(e), path.clone()))?;
-
-            if entry.path().to_str().unwrap().ends_with(".service") {
-                trace!("Service found: {:?}", entry.path());
-                let unit: Unit = parse_service(parsed_file, &entry.path())
-                    .map_err(|e| ParsingError::new(ParsingErrorReason::from(e), path.clone()))?
-                    .try_into()
-                    .map_err(|err| {
-                        ParsingError::new(ParsingErrorReason::Generic(err), path.clone())
-                    })?;
-                services.insert(unit.id.clone(), unit);
-            } else if entry.path().to_str().unwrap().ends_with(".socket") {
-                trace!("Socket found: {:?}", entry.path());
-                let unit: Unit = parse_socket(parsed_file, &entry.path())
-                    .map_err(|e| ParsingError::new(ParsingErrorReason::from(e), path.clone()))?
-                    .try_into()
-                    .map_err(|err| {
-                        ParsingError::new(ParsingErrorReason::Generic(err), path.clone())
-                    })?;
-                sockets.insert(unit.id.clone(), unit);
-            } else if entry.path().to_str().unwrap().ends_with(".target") {
-                trace!("Target found: {:?}", entry.path());
-                let unit: Unit = parse_target(parsed_file, &entry.path())
-                    .map_err(|e| ParsingError::new(ParsingErrorReason::from(e), path.clone()))?
-                    .try_into()
-                    .map_err(|err| {
-                        ParsingError::new(ParsingErrorReason::Generic(err), path.clone())
-                    })?;
-                targets.insert(unit.id.clone(), unit);
-            }
-        }
-    }
-    Ok(())
 }

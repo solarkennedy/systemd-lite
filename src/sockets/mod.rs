@@ -52,12 +52,13 @@ impl SpecializedSocketConfig {
             SpecializedSocketConfig::Fifo(conf) => conf.open(),
         }
     }
-    fn close(&self, rawfd: RawFd) -> Result<(), String> {
+    /// Remove whatever the socket left on the filesystem. The fd itself is closed
+    /// when the object owning it (held in the FDStore) is dropped.
+    fn cleanup(&self) -> Result<(), String> {
         match self {
-            SpecializedSocketConfig::UnixSocket(conf) => conf.close(rawfd),
-            SpecializedSocketConfig::TcpSocket(conf) => conf.close(rawfd),
-            SpecializedSocketConfig::UdpSocket(conf) => conf.close(rawfd),
-            SpecializedSocketConfig::Fifo(conf) => conf.close(rawfd),
+            SpecializedSocketConfig::UnixSocket(conf) => conf.cleanup(),
+            SpecializedSocketConfig::Fifo(conf) => conf.cleanup(),
+            SpecializedSocketConfig::TcpSocket(_) | SpecializedSocketConfig::UdpSocket(_) => Ok(()),
         }
     }
 }
@@ -114,10 +115,10 @@ impl Socket {
         fd_store: &mut FDStore,
     ) -> Result<(), String> {
         if let Some(fds) = fd_store.remove_global(&name) {
-            for idx in 0..fds.len() {
-                conf.sockets[idx]
-                    .specialized
-                    .close(fds[idx].2.as_raw_fd())?;
+            // Dropping the owned fds closes them; closing by hand as well was a double close.
+            drop(fds);
+            for sock in &conf.sockets {
+                sock.specialized.cleanup()?;
             }
         }
         Ok(())

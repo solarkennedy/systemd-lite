@@ -1,4 +1,4 @@
-use std::{net::TcpListener, net::UdpSocket, os::unix::io::AsRawFd, os::unix::io::RawFd};
+use std::{net::TcpListener, net::UdpSocket, os::unix::io::AsRawFd};
 
 use log::trace;
 
@@ -13,10 +13,6 @@ impl TcpSocketConfig {
         let listener = TcpListener::bind(self.addr).unwrap();
         //need to stop the listener to drop which would close the filedescriptor
         Ok(Box::new(listener))
-    }
-    pub fn close(&self, rawfd: RawFd) -> Result<(), String> {
-        super::close_raw_fd(rawfd);
-        Ok(())
     }
 }
 
@@ -33,10 +29,6 @@ impl UdpSocketConfig {
         Ok(Box::new(listener))
     }
 
-    pub fn close(&self, rawfd: RawFd) -> Result<(), String> {
-        super::close_raw_fd(rawfd);
-        Ok(())
-    }
 }
 
 #[derive(Clone, Debug)]

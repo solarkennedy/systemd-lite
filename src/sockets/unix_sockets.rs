@@ -1,6 +1,5 @@
 use std::{
     os::unix::io::AsRawFd,
-    os::unix::io::RawFd,
     os::unix::net::{UnixDatagram, UnixListener},
 };
 
@@ -24,9 +23,9 @@ impl AsRawFd for UnixSeqPacket {
 
 impl Drop for UnixSeqPacket {
     fn drop(&mut self) {
+        self.close();
         if self.1.exists() {
-            self.close();
-            std::fs::remove_file(&self.1).unwrap();
+            let _ = std::fs::remove_file(&self.1);
         }
     }
 }
@@ -41,7 +40,7 @@ impl UnixSeqPacket {
 }
 
 impl UnixSocketConfig {
-    pub fn close(&self, rawfd: RawFd) -> Result<(), String> {
+    pub fn cleanup(&self) -> Result<(), String> {
         let strpath = match self {
             UnixSocketConfig::Stream(s) => s,
             UnixSocketConfig::Datagram(s) => s,
@@ -53,7 +52,6 @@ impl UnixSocketConfig {
                 .map_err(|e| format!("Error removing file {:?}: {}", path, e))?;
         }
 
-        super::close_raw_fd(rawfd);
         Ok(())
     }
 

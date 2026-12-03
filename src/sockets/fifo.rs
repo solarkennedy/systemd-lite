@@ -1,4 +1,4 @@
-use std::{os::unix::io::AsRawFd, os::unix::io::FromRawFd, os::unix::io::RawFd};
+use std::{os::unix::io::AsRawFd, os::unix::io::FromRawFd};
 
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub struct FifoConfig {
@@ -26,12 +26,11 @@ impl FifoConfig {
         Ok(Box::new(fifo))
     }
 
-    pub fn close(&self, rawfd: RawFd) -> Result<(), String> {
+    pub fn cleanup(&self) -> Result<(), String> {
         if self.path.exists() {
             std::fs::remove_file(&self.path)
                 .map_err(|e| format!("Error removing file {:?}: {}", self.path, e))?;
         }
-        super::close_raw_fd(rawfd);
         Ok(())
     }
 }

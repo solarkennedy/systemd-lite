@@ -35,6 +35,7 @@ pub mod shutdown;
 pub mod signal_handler;
 pub mod socket_activation;
 pub mod sockets;
+pub mod systemctl;
 pub mod units;
 
 #[cfg(test)]

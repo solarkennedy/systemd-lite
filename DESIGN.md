@@ -139,17 +139,37 @@ with the unit name (optional, for log pipelines that dislike prefixes).
 
 ## Binary layout
 
-One static binary (musl target, size-optimised release profile), called by different
-names like busybox:
+One static binary (musl target, size-optimised release profile). It picks its role
+from the name it was started as, like busybox, so a package is one file plus symlinks
+at the paths images and scripts already use:
 
-| Name                                  | Role                                                                                                               |
-|---------------------------------------|--------------------------------------------------------------------------------------------------------------------|
-| `systemd-lite`, `init`, `systemd`     | the manager                                                                                                        |
-| `systemctl`                           | client: `start stop restart reload status is-active is-enabled enable disable mask list-units show daemon-reload poweroff` |
+| Path                                | Role                                                                    |
+|-------------------------------------|-------------------------------------------------------------------------|
+| `/usr/lib/systemd-lite/systemd-lite` | the binary                                                              |
+| `/usr/lib/systemd/systemd`          | → manager (systemd's own path; a common `CMD` in systemd images)        |
+| `/sbin/init`                        | → manager                                                               |
+| `/usr/bin/systemctl`                | → `systemctl`                                                           |
+| `/usr/bin/systemd-notify`           | → `systemd-notify` (not implemented yet)                                |
 
-`systemctl enable/disable/mask` work offline (they only manage symlinks), so they run
-during `docker build` with no manager present. Other verbs talk to the manager over a
-Unix socket in `/run/systemd-lite/`.
+Any name other than `systemctl` starts the manager; `systemd-lite systemctl ...` works
+without the symlink. Services are started through the same binary (as `exec_helper`),
+so nothing else needs to be installed.
+
+`systemctl enable/disable/reenable/mask/unmask/is-enabled/get-default/set-default`
+work offline (they only manage symlinks, `--root=` supported), so they run during
+`docker build` with no manager present. `tools/compare-systemctl.sh` checks them against
+the host's real systemctl: output, exit codes and resulting symlinks must be identical.
+The other verbs will talk to the manager over a Unix socket in `/run/systemd-lite/`.
+
+A `.deb` would have to `Conflicts:`/`Replaces:` `systemd` and `systemd-sysv`, since it
+owns `/sbin/init` and `/usr/bin/systemctl`. Images don't need the real systemd package:
+unit files come with the application packages, and `deb-systemd-helper` (from
+`init-system-helpers`) creates the enable links without systemd present.
+
+Open question: whether the manager should create `/run/systemd/system/`, which is how
+programs detect a running systemd (`sd_booted()`). Debian maintainer scripts then call
+`systemctl start/daemon-reload` instead of init scripts, so that has to wait until the
+live systemctl verbs work.
 
 Target size: well under 1 MB. That means no async runtime: a single-threaded `epoll`
 loop over `signalfd`, pidfds, timerfds, the notify socket and the control socket.

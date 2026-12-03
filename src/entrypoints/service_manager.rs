@@ -1,4 +1,4 @@
-use log::{error, trace, warn};
+use log::{error, trace};
 use signal_hook::iterator::Signals;
 use std::sync::{Arc, Mutex, RwLock};
 

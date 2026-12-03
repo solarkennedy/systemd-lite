@@ -1,15 +1,31 @@
+//! One binary, several roles, picked by the name it was started as (argv[0]), so it can
+//! be installed as systemd's paths:
+//!
+//!   systemctl                                  -> the systemctl command
+//!   exec_helper                                -> internal: sets up and execs a service
+//!   init, systemd, systemd-lite, anything else -> the service manager
+//!
+//! `systemd-lite systemctl ARGS...` also runs systemctl, for use without a symlink.
+
 fn main() {
-    let exec_name = std::env::args()
-        .next()
-        .expect("could not get executable name from args");
-    if exec_name.ends_with("exec_helper") {
-        systemd_lite::entrypoints::run_exec_helper();
-    } else if exec_name.ends_with("systemd-lite") {
-        systemd_lite::entrypoints::run_service_manager();
-    } else {
-        eprintln!(
-            "Can only start as systemd-lite or exec_helper. Was: {}",
-            exec_name
-        )
+    let mut args = std::env::args();
+    let argv0 = args.next().unwrap_or_default();
+    let name = std::path::Path::new(&argv0)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_owned();
+
+    match name.as_str() {
+        "exec_helper" => systemd_lite::entrypoints::run_exec_helper(),
+        "systemctl" => std::process::exit(systemd_lite::systemctl::run(args)),
+        _ => {
+            let mut rest = args.peekable();
+            if rest.peek().map(String::as_str) == Some("systemctl") {
+                rest.next();
+                std::process::exit(systemd_lite::systemctl::run(rest));
+            }
+            systemd_lite::entrypoints::run_service_manager();
+        }
     }
 }

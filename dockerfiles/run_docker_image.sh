@@ -1,2 +1,2 @@
 #! /bin/sh
-docker run killingspark/rustysdtest
+docker run systemd-lite-test

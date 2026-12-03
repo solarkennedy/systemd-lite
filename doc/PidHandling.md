@@ -1,5 +1,5 @@
 # Pid handling
-This document gives a overview of how information about pids is passed around in rustysd
+This document gives a overview of how information about pids is passed around in systemd-lite
 
 In the center of this is the pid_table of the RuntimeInfo struct
 
@@ -7,7 +7,7 @@ In the center of this is the pid_table of the RuntimeInfo struct
 If a new process is started an entry in the pid_table is created.
 1. For Services it is either Service(service_id, pid) or OneshotService(service_id)
 1. For ExecStartPre/-Post and ExecStop(-Post) it is Helper(service_id)
-These entries tie service-ids and pids together so rustysd knows which service a process belonged to
+These entries tie service-ids and pids together so systemd-lite knows which service a process belonged to
 
 IMPORTANT: To avoid races for very short lifed processes the pid_table has to be locked before starting new processes. Failing to do that could 
 result in the signal listening thread calling the exit_handler while there is not yet an entry for that pid.
@@ -30,7 +30,7 @@ If a process exits services::service_exit_handler::service_exit_handler(...) get
 1. Check which kind of process exited (Helper/Service process)
 1. If it was a helper remove the entry and put in a new entry HelperExited(exit_code) and exit
 1. If it was a oneshot service remove the entry and put in a new entry OneshotExited(exit_code) and exit
-1. If it was a service check if it was in the 'Started' state (if not it was killed by another rustysd mechanism)
+1. If it was a service check if it was in the 'Started' state (if not it was killed by another systemd-lite mechanism)
 1. Either reactivate the service or cleanup the service and all dependent services according to its config
 
 ## Waiting for Helpers

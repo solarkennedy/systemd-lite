@@ -1,5 +1,5 @@
 # Socket handling
-This document gives a overview of how information about sockets are opened and passed to services / activate services in rustysd.
+This document gives a overview of how information about sockets are opened and passed to services / activate services in systemd-lite.
 
 Sockets are always bound to .socket files. They only get passed to services if either
 1. The name matches (e.g. dbus.service <-> dbus.socket)
@@ -17,4 +17,4 @@ All FDs are marked with FD_CLOEXEC so they are closed after execing the service.
 
 ## Socket activation
 This is currently somewhat bolted on but I am not sure how to do this in a better way. Service units can 'ignore' activation and go into a 'StartedWaitingForSocket' state.
-Rustysd has a 'select' waiting on all FDs that are not currently passed to a service. If one of them has data read the respective service is activated (and the possibility to ignore the activation is disabled)
+systemd-lite has a 'select' waiting on all FDs that are not currently passed to a service. If one of them has data read the respective service is activated (and the possibility to ignore the activation is disabled)

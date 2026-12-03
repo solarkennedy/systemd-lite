@@ -55,7 +55,7 @@ Args:
 1. [string] names
 
 Notes:
-* Load new file with those name(s). Useful if you moved/copied a file in the unit-dirs and want to start it without restarting rustysd as a whole.
+* Load new file with those name(s). Useful if you moved/copied a file in the unit-dirs and want to start it without restarting systemd-lite as a whole.
 * Note that already loaded units can't be enabled.
 
 ### CALL: shutdown
@@ -63,7 +63,7 @@ Args:
 1. none
 
 Notes:
-* Shutdown rustysd by killing all services, closing all sockets and exiting
+* Shutdown systemd-lite by killing all services, closing all sockets and exiting
 
 ### CALL: reload
 Args:
@@ -73,7 +73,7 @@ Notes:
 Reloads all units and adds new ones. Units that are already loaded are ignored. The command responds which units got added and ignored.
 
 ## Send commands
-There is rsdctl in `src/bin/rsdctl.rs`. This is just a wrapper that converts cli args to jsonrpc calls and send them to a tcp or unix socket.
+There is systemd-lite-ctl in `src/bin/systemd-lite-ctl.rs`. This is just a wrapper that converts cli args to jsonrpc calls and send them to a tcp or unix socket.
 
 Alteratively you can use something like socat to send commands or whatever you'd like. (There is a need for a better userinterface though PRs very welcome!)
 `echo '{"method": "restart", "params": "test.service"}' | socat - TCP-CONNECT:0.0.0.0:8080`

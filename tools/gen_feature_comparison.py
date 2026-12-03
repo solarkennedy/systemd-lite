@@ -66,8 +66,8 @@ SUPPORTED_FEATURES = {
     "User": {"icon": ICON_QMARK, "text": "The user id can be set for starting services. Currently only done for the main executable"},
     "Group": {"icon": ICON_QMARK, "text": "The group id can be set for starting services. Currently only done for the main executable"},
     "SupplementaryGroups": {"icon": ICON_QMARK, "text": "The supplementary group ids can be set for starting services. Currently only done for the main executable"},
-    "StandardOutput": {"icon": ICON_QMARK, "text": "Standardoutput can be either handled by rustysds normal logging or be redirected to a file, either write or append. Other modes are not yet supported."},
-    "StandardError": {"icon": ICON_QMARK, "text": "Standarderror can be either handled by rustysds normal logging or be redirected to a file, either write or append. Other modes are not yet supported."},
+    "StandardOutput": {"icon": ICON_QMARK, "text": "Standardoutput can be either handled by systemd-lite's normal logging or be redirected to a file, either write or append. Other modes are not yet supported."},
+    "StandardError": {"icon": ICON_QMARK, "text": "Standarderror can be either handled by systemd-lite's normal logging or be redirected to a file, either write or append. Other modes are not yet supported."},
 }
 
 def main():
@@ -80,12 +80,12 @@ def main():
     out.write(dedent("""
     # Feature comparison
     This document is auto-generated. It pulls all features from the xml-doc from systemd and checks whether the features is supported
-    in rustysd. (shoutout to [wmanley](https://github.com/wmanley) who wrote the initial script!). Note that this shows a lot 
+    in systemd-lite. (shoutout to [wmanley](https://github.com/wmanley) who wrote the initial script!). Note that this shows a lot 
     of crosses. This can have two reasons: 
     1. The most likely case is that the feature is not (and will likely never) be supported because it is out of scope of this project (see Readme on how that is determined)
     1. The feature is not yet supported but should be. If thats the case please file an issue and I will push it to the top of the priority list.
 
-    This document is meant as a simple way of checking whether all features you need from systemd are supported in rustysd.
+    This document is meant as a simple way of checking whether all features you need from systemd are supported in systemd-lite.
         """))
     for page in RELEVANT_PAGES:
         out.write(dedent("""

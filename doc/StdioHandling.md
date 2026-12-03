@@ -1,5 +1,5 @@
 # Stdio handling
-This document gives a overview of how stdio filedesscriptors are passed around in rustysd
+This document gives a overview of how stdio filedesscriptors are passed around in systemd-lite
 
 ## Of services
 There are two pipes opened for every service. One for stdout and stderr. When the service is started these are put at FDs 1 and 2 with dup2().
@@ -9,7 +9,7 @@ will be read until they would block again and the select is called again.
 
 The content is buffered and only output if a line separator ('\n') or a zero byte ('\0') is encountered.
 
-Currently the output of services is just printed on stdout/err of rustysd with a prefix that 
+Currently the output of services is just printed on stdout/err of systemd-lite with a prefix that 
 identifies the service but in the future this should be incorporated somehow into the logging solution used.
 
 ## Of ExecStartPre/-Post and ExecStop(-Post)

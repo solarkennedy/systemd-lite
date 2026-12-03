@@ -8,10 +8,10 @@
 #.git
 *
 
-#!target/x86_64-unknown-linux-musl/debug/rustysd
+#!target/x86_64-unknown-linux-musl/debug/systemd-lite
 #!target/x86_64-unknown-linux-musl/debug/testservice
 #!target/x86_64-unknown-linux-musl/debug/testserviceclient
-!target/x86_64-unknown-linux-musl/release/rustysd
+!target/x86_64-unknown-linux-musl/release/systemd-lite
 !target/x86_64-unknown-linux-musl/release/testservice
 !target/x86_64-unknown-linux-musl/release/testserviceclient
 !docker_test_units

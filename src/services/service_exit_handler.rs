@@ -55,7 +55,7 @@ pub fn service_exit_handler(
             },
             None => {
                 trace!(
-                    "All processes spawned by rustysd have a pid entry. This did not: {}. Probably a rerooted orphan that got killed.",
+                    "All processes spawned by systemd-lite have a pid entry. This did not: {}. Probably a rerooted orphan that got killed.",
                     pid
                 );
                 return Ok(());

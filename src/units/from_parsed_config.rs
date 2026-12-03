@@ -11,10 +11,10 @@ use std::sync::RwLock;
 
 #[cfg(feature = "cgroups")]
 fn make_cgroup_path(srvc_name: &str) -> Result<PathBuf, String> {
-    let rustysd_cgroup =
+    let systemd_lite_cgroup =
         crate::platform::cgroups::get_own_freezer(&PathBuf::from("/sys/fs/cgroup"))
             .map_err(|e| format!("Couldnt get own cgroup: {}", e))?;
-    let service_cgroup = rustysd_cgroup.join(srvc_name);
+    let service_cgroup = systemd_lite_cgroup.join(srvc_name);
     trace!(
         "Service {} will be moved into cgroup: {:?}",
         srvc_name,
@@ -30,7 +30,7 @@ fn make_cgroup_path(_srvc_name: &str) -> Result<PathBuf, String> {
 }
 
 pub fn unit_from_parsed_service(conf: ParsedServiceConfig) -> Result<Unit, String> {
-    // TODO make the cgroup path dynamic so multiple rustysd instances can exist
+    // TODO make the cgroup path dynamic so multiple systemd-lite instances can exist
     let platform_specific = PlatformSpecificServiceFields {
         #[cfg(target_os = "linux")]
         cgroup_path: make_cgroup_path(&conf.common.name)?,

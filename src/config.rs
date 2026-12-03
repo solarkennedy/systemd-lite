@@ -7,7 +7,7 @@
 //!
 //! ### General config
 //! 1. Where to find the units (one or more directories)
-//! 1. notification-socket directory (where the unix-domain sockets are placed on which services can notify rustysd)
+//! 1. notification-socket directory (where the unix-domain sockets are placed on which services can notify systemd-lite)
 //! 1. Which unit is the target that should be started
 
 use std::{collections::HashMap, fs::File, io::Read, path::PathBuf};
@@ -147,17 +147,17 @@ fn load_json(
 pub fn load_config(config_path: &Option<PathBuf>) -> (LoggingConfig, Result<Config, String>) {
     let mut settings: HashMap<String, SettingValue> = HashMap::new();
 
-    let default_config_path_json = PathBuf::from("./config/rustysd_config.json");
-    let default_config_path_toml = PathBuf::from("./config/rustysd_config.toml");
+    let default_config_path_json = PathBuf::from("./config/systemd_lite_config.json");
+    let default_config_path_toml = PathBuf::from("./config/systemd_lite_config.toml");
 
     let config_path_json = if let Some(config_path) = config_path {
-        config_path.join("rustysd_config.json")
+        config_path.join("systemd_lite_config.json")
     } else {
         default_config_path_json
     };
 
     let config_path_toml = if let Some(config_path) = config_path {
-        config_path.join("rustysd_config.toml")
+        config_path.join("systemd_lite_config.toml")
     } else {
         default_config_path_toml.clone()
     };
@@ -175,11 +175,9 @@ pub fn load_config(config_path: &Option<PathBuf>) -> (LoggingConfig, Result<Conf
     };
 
     std::env::vars().for_each(|(key, value)| {
-        let mut new_key: Vec<String> = key.split('_').map(|part| part.to_lowercase()).collect();
-        //drop prefix
-        if *new_key[0] == *"rustysd" {
-            new_key.remove(0);
-            let new_key = new_key.join(".");
+        // SYSTEMD_LITE_LOGGING_DIR -> logging.dir
+        if let Some(rest) = key.strip_prefix("SYSTEMD_LITE_") {
+            let new_key = rest.to_lowercase().replace('_', ".");
             settings.insert(new_key, SettingValue::Str(value));
         }
     });

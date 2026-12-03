@@ -1,6 +1,6 @@
 # Commonly used features
-This document showcases which options are used on my (arch desktop) installation. If rustysd can provide all these I could start experimenting 
-with starting distros with rustysd as PID1. I might first evaluate the situation more minimal installations (debian minimal for example).
+This document showcases which options are used on my (arch desktop) installation. If systemd-lite can provide all these I could start experimenting 
+with starting distros with systemd-lite as PID1. I might first evaluate the situation more minimal installations (debian minimal for example).
 
 ## Service options
 1. After

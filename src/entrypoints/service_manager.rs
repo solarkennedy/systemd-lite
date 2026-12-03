@@ -40,7 +40,7 @@ pub fn run_service_manager() {
                 "Reading conf did not work. See stdout or log at: {:?}",
                 log_conf.log_dir
             ));
-            // unrecoverable_error always shutsdown rustysd
+            // unrecoverable_error always shutsdown systemd-lite
             unreachable!("");
         }
     };
@@ -71,7 +71,7 @@ pub fn run_service_manager() {
         Ok(signals) => signals,
         Err(e) => {
             unrecoverable_error(format!("Couldnt setup listening to the signals: {}", e));
-            // unrecoverable_error always shutsdown rustysd
+            // unrecoverable_error always shutsdown systemd-lite
             unreachable!("");
         }
     };

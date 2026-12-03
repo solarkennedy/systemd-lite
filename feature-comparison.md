@@ -1,12 +1,12 @@
 
 # Feature comparison
 This document is auto-generated. It pulls all features from the xml-doc from systemd and checks whether the features is supported
-in rustysd. (shoutout to [wmanley](https://github.com/wmanley) who wrote the initial script!). Note that this shows a lot 
+in systemd-lite. (shoutout to [wmanley](https://github.com/wmanley) who wrote the initial script!). Note that this shows a lot 
 of crosses. This can have two reasons: 
 1. The most likely case is that the feature is not (and will likely never) be supported because it is out of scope of this project (see Readme on how that is determined)
 1. The feature is not yet supported but should be. If thats the case please file an issue and I will push it to the top of the priority list.
 
-This document is meant as a simple way of checking whether all features you need from systemd are supported in rustysd.
+This document is meant as a simple way of checking whether all features you need from systemd are supported in systemd-lite.
 
 ## sd_notify
 
@@ -686,13 +686,13 @@ This document is meant as a simple way of checking whether all features you need
   <td><a href="https://www.freedesktop.org/software/systemd/man/systemd.exec.html#StandardOutput=">StandardOutput=</a></td>
   <td>❓</td>
   <td><a href="https://github.com/search?q=%27StandardOutput%27+repo%3AKillingSpark%2Frustysd+language%3ARust&type=Code">Search</a></td>
-  <td>Standardoutput can be either handled by rustysds normal logging or be redirected to a file, either write or append. Other modes are not yet supported.</td>
+  <td>Standardoutput can be either handled by systemd-lite's normal logging or be redirected to a file, either write or append. Other modes are not yet supported.</td>
 </tr>
 <tr>
   <td><a href="https://www.freedesktop.org/software/systemd/man/systemd.exec.html#StandardError=">StandardError=</a></td>
   <td>❓</td>
   <td><a href="https://github.com/search?q=%27StandardError%27+repo%3AKillingSpark%2Frustysd+language%3ARust&type=Code">Search</a></td>
-  <td>Standarderror can be either handled by rustysds normal logging or be redirected to a file, either write or append. Other modes are not yet supported.</td>
+  <td>Standarderror can be either handled by systemd-lite's normal logging or be redirected to a file, either write or append. Other modes are not yet supported.</td>
 </tr>
 <tr>
   <td><a href="https://www.freedesktop.org/software/systemd/man/systemd.exec.html#StandardInputText=">StandardInputText=</a></td>

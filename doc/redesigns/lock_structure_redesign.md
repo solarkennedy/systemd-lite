@@ -2,7 +2,7 @@
 This document tracks the new design before the rewrite [(tracking issue)](https://github.com/KillingSpark/rustysd/issues/35) starts.
 
 ## Why this is needed 
-Currently rustysd is still pretty spaghetti, since I just started writing code to see what components are needed, and wanted to play around with this project. Now that pretty much all concepts work(tm) the existing bugs are likely caused by the bad (read: missing) design.
+Currently systemd-lite is still pretty spaghetti, since I just started writing code to see what components are needed, and wanted to play around with this project. Now that pretty much all concepts work(tm) the existing bugs are likely caused by the bad (read: missing) design.
 
 Much code concerning the starting/stopping of single units can be reused, but the code around handling a dynamic set of units has to be rewritten.
 
@@ -10,9 +10,9 @@ Much code concerning the starting/stopping of single units can be reused, but th
 
 Things that need to be particularly looked out for while designing:
 1. Separate 'static' info about units like names/config from the 'runtime' info like status, pid, open fds,...
-1. Locking. Mutexes are something I first started using when starting rustysd so I used them all over the place and by that enabled deadlocking to happen. This shouldbe possible to work around by making rules in which order stuff has to be locked.
+1. Locking. Mutexes are something I first started using when starting systemd-lite so I used them all over the place and by that enabled deadlocking to happen. This shouldbe possible to work around by making rules in which order stuff has to be locked.
 1. Updating the set of units needs to happen 'atomically' so we need to be able to lock the whole runtimeinfo
-1. Make finding units and their inter-dependencies easier. It is currently very annoying and verbose to find all units that need each other either by name or implicit dependency. This probably means rustysd should keep track of the name-dependencies when adding/removing units.
+1. Make finding units and their inter-dependencies easier. It is currently very annoying and verbose to find all units that need each other either by name or implicit dependency. This probably means systemd-lite should keep track of the name-dependencies when adding/removing units.
 1. From the beginning, keep in mind that the set of units is neither static nor that units will keep existing if they existed once. This is one of the biggest issues in the current codebase.
 
 Things that I will probably keep conceptually:
@@ -33,7 +33,7 @@ Things that likely will change:
         * The services main process exited
     1. Stopped (The unit has been stopped in some way) 
         1. The reason should be represented with it's own enum:
-            1. Unexpected (Only possible for services, when the main process exited for a reason outside of rustysd
+            1. Unexpected (Only possible for services, when the main process exited for a reason outside of systemd-lite
                 Units in this state might be eligible for an automatic restart)
             1. Expected (Either this unit was stopped directly or a required unit was stopped)
         1. There might have occured an error while starting
@@ -48,7 +48,7 @@ Things that likely will change:
 ## The new design
 The Unit structures need refactoring. The goal should look like this:
 
-1. Rustysd knows one RwLock<UnitSet>.
+1. systemd-lite knows one RwLock<UnitSet>.
 1. The Units in this UnitSet are not wrapped in separate RwLocks
 1. Units structures:
     * Start/Stop dependencies generated from the configs (bidirectional can be implicit if the other unit mentions this one explicitly)
@@ -91,7 +91,7 @@ To change the set of units the unitset needs to be locked write() which means wh
 This sounds a bit limiting but it is what is needed to reliably answer the question 'is it currently legal to remove this set of units'.
 
 ### Events
-Events are what rustysd should work on. Currently it only does so after the initial startup, which is bad because it duplicates a lot of code. And 
+Events are what systemd-lite should work on. Currently it only does so after the initial startup, which is bad because it duplicates a lot of code. And 
 only the intial startup does actually start units in parallel.
 
 Events are one of these:
@@ -99,11 +99,11 @@ Events are one of these:
 1. A command was sent over the control interface to stop/start/add/remove units
 1. A socket of a service that was currently waiting for socket-activation was activated
 
-Initially rustysd has a set of inactive units. Then a command will be emulated that starts the configured target unit (default.target in most cases).
+Initially systemd-lite has a set of inactive units. Then a command will be emulated that starts the configured target unit (default.target in most cases).
 This will trigger a recursive (and where possible parallel!) startup of all units that should be started to reach that target.
 
 ### Fork and exec services
-The whole handling of services in rustysd as a parent-process is pretty solid. 
+The whole handling of services in systemd-lite as a parent-process is pretty solid. 
 
 There is some work done in the child process before execing, which is probably not allowed directly after forking. The process after forking needs to 
 only call async-signal-safe functions ([see here](http://man7.org/linux/man-pages/man7/signal-safety.7.html)). I am pretty sure the current implementation 
@@ -111,6 +111,6 @@ violates this.
 
 So we need to either:
 1. provide another binary that does all necessary setup + execing again
-1. have a cli flag for rustysd that tells it it is in child mode an do the necessary setup + execing again
+1. have a cli flag for systemd-lite that tells it it is in child mode an do the necessary setup + execing again
 
 Either way a chain of two execs needs to happen to make sure the environment is created for the service executable like systemd defines it.

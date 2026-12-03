@@ -1,7 +1,7 @@
 //! This module provides methods to manage processes with cgroups. Not resource management but reliable tracking of services.
 //! It dynamically decides wether cgroups v1 or v2 should be used.
 //!
-//! The cgroup paths created by get_own_freezer return a path that is inside the cgroup that contains rustysd itself. With the naming scheme of the freezer
+//! The cgroup paths created by get_own_freezer return a path that is inside the cgroup that contains systemd-lite itself. With the naming scheme of the freezer
 //! cgroups we should mostly comply to the guidelines here https://www.freedesktop.org/wiki/Software/systemd/PaxControlGroups/
 
 use std::fs;
@@ -37,13 +37,13 @@ fn use_v2(cgroup_path: &std::path::PathBuf) -> bool {
     exists
 }
 
-const OWN_CGROUP_NAME: &str = "rustysd_self";
+const OWN_CGROUP_NAME: &str = "systemd_lite_self";
 
-/// moves rustysd into own cgroup if v2 is used
+/// moves systemd-lite into own cgroup if v2 is used
 ///
 /// This is necessary because cgroupv2 discourages processes in cgroups that are not leafes
 pub fn move_to_own_cgroup(base_path: &std::path::PathBuf) -> Result<(), CgroupError> {
-    trace!("Move rustysd to own manager cgroup");
+    trace!("Move systemd-lite to own manager cgroup");
     let proc_content = std::fs::read_to_string("/proc/self/cgroup").unwrap();
     let proc_content_lines = proc_content.split('\n').collect::<Vec<_>>();
     let v2path = get_own_cgroup_v2(&proc_content_lines);
@@ -51,8 +51,8 @@ pub fn move_to_own_cgroup(base_path: &std::path::PathBuf) -> Result<(), CgroupEr
     if let Some(v2path) = v2path {
         let base_path = base_path.join("unified");
         let absolute_v2path = base_path.join(v2path);
-        let rustysd_subgroup = absolute_v2path.join(format!("rustysd_{}", nix::unistd::getpid()));
-        let manager_cgroup = rustysd_subgroup.join(OWN_CGROUP_NAME);
+        let systemd_lite_subgroup = absolute_v2path.join(format!("systemd_lite_{}", nix::unistd::getpid()));
+        let manager_cgroup = systemd_lite_subgroup.join(OWN_CGROUP_NAME);
         trace!("Manager path: {:?}", manager_cgroup);
         if !manager_cgroup.exists() {
             std::fs::create_dir_all(&manager_cgroup)
@@ -70,15 +70,15 @@ pub fn move_out_of_own_cgroup(base_path: &std::path::PathBuf) -> Result<(), Cgro
         let absolute_v2path = base_path.join(v2path);
         let mut parent_group = absolute_v2path.clone();
         parent_group.pop();
-        trace!("Move rustysd to parent cgroup: {:?}", parent_group);
+        trace!("Move systemd-lite to parent cgroup: {:?}", parent_group);
         crate::platform::cgroups::move_self_to_cgroup(&parent_group)?;
 
-        let self_cgroup = absolute_v2path.join("rustysd_self");
+        let self_cgroup = absolute_v2path.join("systemd_lite_self");
         trace!("Remove manager cgroup: {:?}", self_cgroup);
         std::fs::remove_dir(&self_cgroup)
             .map_err(|e| CgroupError::IOErr(e, format!("{:?}", self_cgroup)))?;
 
-        trace!("Remove rustysd managed cgroup: {:?}", absolute_v2path);
+        trace!("Remove systemd-lite managed cgroup: {:?}", absolute_v2path);
         std::fs::remove_dir(&absolute_v2path)
             .map_err(|e| CgroupError::IOErr(e, format!("{:?}", absolute_v2path)))?;
     }
@@ -92,7 +92,7 @@ pub fn move_out_of_own_cgroup(base_path: &std::path::PathBuf) -> Result<(), Cgro
 /// 1. /sys/fs/cgroup/freezer
 /// 1. /sys/fs/cgroup/unified
 ///
-/// The concrete path will be some sub-directory depending on the cgroup rustysd has been started in
+/// The concrete path will be some sub-directory depending on the cgroup systemd-lite has been started in
 pub fn get_own_freezer(base_path: &std::path::PathBuf) -> Result<std::path::PathBuf, CgroupError> {
     let proc_content = std::fs::read_to_string("/proc/self/cgroup").unwrap();
     let proc_content_lines = proc_content.split('\n').collect::<Vec<_>>();
@@ -146,7 +146,7 @@ pub fn get_own_cgroup_v2(proc_cgroup_content: &[&str]) -> Option<std::path::Path
 /// If we are in / for freezer find the longest path used in any other cgroup and use that.
 ///
 /// cgroups v1 by convention use the same (or a subset) directory trees under each controller so using the
-/// longest path gives us the most specialized categorization and is probably what others would expect rustysd to do?
+/// longest path gives us the most specialized categorization and is probably what others would expect systemd-lite to do?
 fn get_own_cgroup_v1(proc_cgroup_content: &[&str]) -> std::path::PathBuf {
     let mut freezer_path = None;
     let mut longest_path = "/".to_owned();
@@ -178,7 +178,7 @@ fn get_own_cgroup_v1(proc_cgroup_content: &[&str]) -> std::path::PathBuf {
     }
 }
 
-/// move a process into the cgroup. In rustysd the child process will call move_self for convenience
+/// move a process into the cgroup. In systemd-lite the child process will call move_self for convenience
 pub fn move_pid_to_cgroup(
     cgroup_path: &std::path::PathBuf,
     pid: nix::unistd::Pid,
@@ -190,7 +190,7 @@ pub fn move_pid_to_cgroup(
     }
 }
 
-/// move this process into the cgroup. Used by rustysd after forking
+/// move this process into the cgroup. Used by systemd-lite after forking
 pub fn move_self_to_cgroup(cgroup_path: &std::path::PathBuf) -> Result<(), CgroupError> {
     if use_v2(cgroup_path) {
         cgroup2::move_self_to_cgroup(cgroup_path)

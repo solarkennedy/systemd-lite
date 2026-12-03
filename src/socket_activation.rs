@@ -28,7 +28,7 @@ pub fn start_socketactivation_thread(run_info: ArcMutRuntimeInfo) {
                         }
 
                         // mark socket as activated, removing it from the set of
-                        // fds rustysd is actively listening on
+                        // fds systemd-lite is actively listening on
                         let sock_unit = unit_table.get(&socket_id).unwrap();
                         if let Specific::Socket(specific) = &sock_unit.specific {
                             let mut_state = &mut *specific.state.write().unwrap();

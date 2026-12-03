@@ -1,4 +1,4 @@
-//! The RuntimeInfo encapsulates all information rustysd needs to do its job. The units, the pid and filedescriptors and the rustysd config.
+//! The RuntimeInfo encapsulates all information systemd-lite needs to do its job. The units, the pid and filedescriptors and the systemd-lite config.
 //! In the lifetime of ruytsd there will only ever be one RuntimeInfo which is passed wrapped inside the ArcMutRuntimeInfo.
 //!
 //! The idea here is to make as much as possible concurrently readable while still being able to get exclusive access to e.g. remove units.

@@ -1,6 +1,6 @@
 //! From the Readme:
 //!
-//! Rustysd is a service manager that tries to replicate systemd behaviour for a subset of the configuration possibilities.
+//! systemd-lite is a service manager that tries to replicate systemd behaviour for a subset of the configuration possibilities.
 //! It focuses on the core functionality of a service manager.
 //!
 //! For now this project is just out of interest how far I could come with this

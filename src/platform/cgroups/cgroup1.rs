@@ -4,7 +4,7 @@ use super::CgroupError;
 use std::fs;
 use std::io::Read;
 use std::io::Write;
-/// move a process into the cgroup. In rustysd the child process will call move_self for convenience
+/// move a process into the cgroup. In systemd-lite the child process will call move_self for convenience
 pub fn move_pid_to_cgroup(
     cgroup_path: &std::path::PathBuf,
     pid: nix::unistd::Pid,
@@ -23,7 +23,7 @@ pub fn move_pid_to_cgroup(
     Ok(())
 }
 
-/// move this process into the cgroup. Used by rustysd after forking
+/// move this process into the cgroup. Used by systemd-lite after forking
 pub fn move_self_to_cgroup(cgroup_path: &std::path::PathBuf) -> Result<(), CgroupError> {
     let pid = nix::unistd::getpid();
     move_pid_to_cgroup(cgroup_path, pid)

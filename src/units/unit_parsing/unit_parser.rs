@@ -1,7 +1,7 @@
 //! Parse all supported unit types / options for these and do needed operations like matching services <-> sockets and adding implicit dependencies like
 //! all sockets to socket.target
 
-use log::debug;
+use log::{debug, warn};
 
 use crate::units::*;
 use std::collections::HashMap;
@@ -10,54 +10,120 @@ use std::path::PathBuf;
 pub type ParsedSection = HashMap<String, Vec<(u32, String)>>;
 pub type ParsedFile = HashMap<String, ParsedSection>;
 
+/// Parse a unit file into sections of `KEY -> [(entry number, value)]`.
+///
+/// Follows systemd's syntax rules (systemd.syntax(7)):
+/// - `#` and `;` start comment lines
+/// - a trailing `\` joins the line with the next one, the backslash becoming a space;
+///   comment lines in the middle of a continuation are skipped
+/// - a section may appear more than once; later occurrences add to it
+/// - an empty assignment (`Foo=`) resets everything assigned to that key so far
+/// - lines outside of any section are ignored
+///
+/// Keys are upper-cased so lookups are case-insensitive. Values are kept whole; list
+/// settings are split by the code that interprets them (see [`split_list`]).
 pub fn parse_file(content: &str) -> Result<ParsedFile, ParsingErrorReason> {
-    let mut sections = HashMap::new();
-    let lines: Vec<&str> = content.split('\n').collect();
-    let lines: Vec<_> = lines.iter().map(|s| s.trim()).collect();
+    let mut sections: ParsedFile = HashMap::new();
+    let mut current: Option<String> = None;
+    let mut entry_number = 0;
+    let mut continued = String::new();
 
-    let mut lines_left = &lines[..];
-
-    // remove lines before the first section
-    while !lines_left.is_empty() && !lines_left[0].starts_with('[') {
-        lines_left = &lines_left[1..];
-    }
-    let mut current_section_name: String = lines_left[0].into();
-    let mut current_section_lines = Vec::new();
-
-    lines_left = &lines_left[1..];
-
-    while !lines_left.is_empty() {
-        let line = lines_left[0];
-
-        if line.starts_with('[') {
-            if sections.contains_key(&current_section_name) {
-                return Err(ParsingErrorReason::SectionTooOften(
-                    current_section_name.to_owned(),
-                ));
-            } else {
-                sections.insert(
-                    current_section_name.clone(),
-                    parse_section(&current_section_lines),
-                );
-            }
-            current_section_name = line.into();
-            current_section_lines.clear();
-        } else {
-            current_section_lines.push(line);
+    let mut handle_line = |line: &str| {
+        if line.starts_with('[') && line.ends_with(']') {
+            sections.entry(line.to_owned()).or_default();
+            current = Some(line.to_owned());
+            return;
         }
-        lines_left = &lines_left[1..];
-    }
+        let Some(section_name) = &current else {
+            return;
+        };
+        let Some((key, value)) = line.split_once('=') else {
+            return;
+        };
+        let section = sections.get_mut(section_name).unwrap();
+        let key = key.trim().to_uppercase();
+        let value = value.trim();
+        if value.is_empty() {
+            section.remove(&key);
+        } else {
+            section
+                .entry(key)
+                .or_insert_with(Vec::new)
+                .push((entry_number, value.to_owned()));
+            entry_number += 1;
+        }
+    };
 
-    // insert last section
-    if sections.contains_key(&current_section_name) {
-        return Err(ParsingErrorReason::SectionTooOften(
-            current_section_name.to_owned(),
-        ));
-    } else {
-        sections.insert(current_section_name, parse_section(&current_section_lines));
+    for raw in content.lines() {
+        let line = raw.trim();
+        let is_comment = line.starts_with('#') || line.starts_with(';');
+        if is_comment || (line.is_empty() && continued.is_empty()) {
+            continue;
+        }
+        if let Some(head) = line.strip_suffix('\\') {
+            continued.push_str(head);
+            continued.push(' ');
+            continue;
+        }
+        if continued.is_empty() {
+            handle_line(line);
+        } else {
+            continued.push_str(line);
+            handle_line(continued.trim());
+            continued.clear();
+        }
+    }
+    if !continued.is_empty() {
+        handle_line(continued.trim());
     }
 
     Ok(sections)
+}
+
+/// Split a list-valued setting (`Wants=a.service b.service`). systemd separates list
+/// entries with whitespace; commas are accepted too, since unit names can't contain them.
+pub fn split_list(values: Vec<(u32, String)>) -> Vec<String> {
+    values
+        .iter()
+        .flat_map(|(_, v)| {
+            v.split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Settings that are accepted and deliberately ignored without a warning: they are
+/// documentation, or only matter to a full systemd (isolation, `systemctl enable` aliases).
+const SILENTLY_IGNORED: &[&str] = &[
+    "DOCUMENTATION",
+    "DEFAULTDEPENDENCIES",
+    "ALLOWISOLATE",
+    "IGNOREONISOLATE",
+    "ALIAS",
+    "ALSO",
+    "DEFAULTINSTANCE",
+    "SOURCEPATH",
+];
+
+/// Log a warning for every setting left in `section` after the known ones were taken out.
+pub fn warn_unused(section: &ParsedSection, section_name: &str, path: &std::path::Path) {
+    let mut keys: Vec<_> = section
+        .keys()
+        .filter(|k| !SILENTLY_IGNORED.contains(&k.as_str()))
+        .collect();
+    keys.sort();
+    for key in keys {
+        warn!("{}: ignoring unsupported setting {} in {}", path.display(), key, section_name);
+    }
+}
+
+/// Unknown sections: `[X-...]` are vendor extensions and skipped silently, others warn.
+pub fn warn_unknown_section(name: &str, path: &std::path::Path) {
+    if !name.starts_with("[X-") {
+        warn!("{}: ignoring unsupported section {}", path.display(), name);
+    }
 }
 
 pub fn map_tupels_to_second<X, Y: Clone>(v: Vec<(X, Y)>) -> Vec<Y> {
@@ -76,27 +142,30 @@ pub fn string_to_bool(s: &str) -> bool {
     *s_upper == *"YES" || *s_upper == *"TRUE" || is_num_and_one
 }
 
-fn parse_environment(raw_line: &str) -> Result<EnvVars, ParsingErrorReason> {
-    debug!("raw line: {}", raw_line);
-    let split = shlex::split(raw_line).ok_or(ParsingErrorReason::Generic(format!(
-        "Could not parse cmdline: {}",
-        raw_line
-    )))?;
-    debug!("split: {:?}", split);
+/// `Environment=` assignments: each value is a space-separated list of `KEY=VALUE`
+/// words with shell-like quoting. Later assignments override earlier ones.
+fn parse_environment(values: &[(u32, String)]) -> Result<EnvVars, ParsingErrorReason> {
     let mut vars: Vec<(String, String)> = Vec::new();
-
-    for pair in split {
-        let p: Vec<&str> = pair.split('=').collect();
-        let key = p[0].to_owned();
-        let val = p[1].to_owned();
-        vars.push((key, val));
+    for (_, raw_line) in values {
+        let split = shlex::split(raw_line).ok_or(ParsingErrorReason::Generic(format!(
+            "Could not parse Environment: {}",
+            raw_line
+        )))?;
+        debug!("Environment words: {:?}", split);
+        for pair in split {
+            let Some((key, val)) = pair.split_once('=') else {
+                warn!("Ignoring Environment entry without '=': {}", pair);
+                continue;
+            };
+            vars.retain(|(k, _)| k != key);
+            vars.push((key.to_owned(), val.to_owned()));
+        }
     }
-
     Ok(EnvVars { vars })
 }
 
 pub fn parse_unit_section(
-    mut section: ParsedSection,
+    section: &mut ParsedSection,
 ) -> Result<ParsedUnitSection, ParsingErrorReason> {
     let wants = section.remove("WANTS");
     let requires = section.remove("REQUIRES");
@@ -104,132 +173,68 @@ pub fn parse_unit_section(
     let before = section.remove("BEFORE");
     let description = section.remove("DESCRIPTION");
 
-    if !section.is_empty() {
-        return Err(ParsingErrorReason::UnusedSetting(
-            section.keys().next().unwrap().to_owned(),
-        ));
-    }
-
     Ok(ParsedUnitSection {
-        description: description.map(|x| (x[0]).1.clone()).unwrap_or_default(),
-        wants: map_tupels_to_second(wants.unwrap_or_default()),
-        requires: map_tupels_to_second(requires.unwrap_or_default()),
-        after: map_tupels_to_second(after.unwrap_or_default()),
-        before: map_tupels_to_second(before.unwrap_or_default()),
+        description: description
+            .and_then(|mut x| x.pop())
+            .map(|(_, d)| d)
+            .unwrap_or_default(),
+        wants: split_list(wants.unwrap_or_default()),
+        requires: split_list(requires.unwrap_or_default()),
+        after: split_list(after.unwrap_or_default()),
+        before: split_list(before.unwrap_or_default()),
     })
 }
 
-fn make_stdio_option(setting: &str) -> Result<StdIoOption, ParsingErrorReason> {
-    if setting.starts_with("file:") {
-        let p = setting.trim_start_matches("file:");
-        Ok(StdIoOption::File(p.into()))
-    } else if setting.starts_with("append:") {
-        let p = setting.trim_start_matches("append:");
-        Ok(StdIoOption::AppendFile(p.into()))
+/// `StandardOutput=` / `StandardError=`. `None` means "inherit", i.e. the output goes to
+/// systemd-lite's own log. There is no journal, kmsg or syslog in a container, so those
+/// targets are treated as inherit too.
+fn make_stdio_option(setting: &str) -> Result<Option<StdIoOption>, ParsingErrorReason> {
+    if let Some(p) = setting.strip_prefix("file:") {
+        Ok(Some(StdIoOption::File(p.into())))
+    } else if let Some(p) = setting.strip_prefix("truncate:") {
+        Ok(Some(StdIoOption::File(p.into())))
+    } else if let Some(p) = setting.strip_prefix("append:") {
+        Ok(Some(StdIoOption::AppendFile(p.into())))
     } else {
-        return Err(ParsingErrorReason::UnsupportedSetting(format!(
-            "StandardOutput: {}",
-            setting
-        )));
+        match setting {
+            "null" => Ok(Some(StdIoOption::File("/dev/null".into()))),
+            "inherit" | "journal" | "kmsg" | "syslog" | "tty" | "journal+console"
+            | "kmsg+console" | "syslog+console" => Ok(None),
+            _ => Err(ParsingErrorReason::UnsupportedSetting(format!(
+                "StandardOutput/StandardError: {}",
+                setting
+            ))),
+        }
     }
+}
+
+/// For single-valued settings systemd uses the last assignment (which is how drop-ins
+/// override a value).
+pub fn last_value(values: Option<Vec<(u32, String)>>) -> Option<String> {
+    values.and_then(|mut v| v.pop()).map(|(_, value)| value)
 }
 
 pub fn parse_exec_section(
     section: &mut ParsedSection,
 ) -> Result<ParsedExecSection, ParsingErrorReason> {
-    let user = section.remove("USER");
-    let group = section.remove("GROUP");
-    let stdout = section.remove("STANDARDOUTPUT");
-    let stderr = section.remove("STANDARDERROR");
+    let user = last_value(section.remove("USER"));
+    let group = last_value(section.remove("GROUP"));
+    let stdout = last_value(section.remove("STANDARDOUTPUT"));
+    let stderr = last_value(section.remove("STANDARDERROR"));
     let supplementary_groups = section.remove("SUPPLEMENTARYGROUPS");
     let environment = section.remove("ENVIRONMENT");
 
-    let user = match user {
-        None => None,
-        Some(mut vec) => {
-            if vec.len() == 1 {
-                Some(vec.remove(0).1)
-            } else if vec.len() > 1 {
-                return Err(ParsingErrorReason::SettingTooManyValues(
-                    "User".into(),
-                    super::map_tupels_to_second(vec),
-                ));
-            } else {
-                None
-            }
-        }
-    };
-
-    let group = match group {
-        None => None,
-        Some(mut vec) => {
-            if vec.len() == 1 {
-                Some(vec.remove(0).1)
-            } else if vec.len() > 1 {
-                return Err(ParsingErrorReason::SettingTooManyValues(
-                    "Group".into(),
-                    super::map_tupels_to_second(vec),
-                ));
-            } else {
-                None
-            }
-        }
-    };
     let stdout_path = match stdout {
+        Some(p) => make_stdio_option(&p)?,
         None => None,
-        Some(mut vec) => {
-            if vec.len() == 1 {
-                Some(vec.remove(0).1)
-            } else if vec.len() > 1 {
-                return Err(ParsingErrorReason::SettingTooManyValues(
-                    "Standardoutput".into(),
-                    super::map_tupels_to_second(vec),
-                ));
-            } else {
-                None
-            }
-        }
     };
-    let stdout_path = if let Some(p) = stdout_path {
-        Some(make_stdio_option(&p)?)
-    } else {
-        None
-    };
-
     let stderr_path = match stderr {
+        Some(p) => make_stdio_option(&p)?,
         None => None,
-        Some(mut vec) => {
-            if vec.len() == 1 {
-                Some(vec.remove(0).1)
-            } else if vec.len() > 1 {
-                return Err(ParsingErrorReason::SettingTooManyValues(
-                    "Standarderror".into(),
-                    super::map_tupels_to_second(vec),
-                ));
-            } else {
-                None
-            }
-        }
-    };
-    let stderr_path = if let Some(p) = stderr_path {
-        Some(make_stdio_option(&p)?)
-    } else {
-        None
-    };
-
-    let supplementary_groups = match supplementary_groups {
-        None => Vec::new(),
-        Some(vec) => vec.iter().fold(Vec::new(), |mut acc, (_id, list)| {
-            acc.extend(list.split(' ').map(|x| x.to_string()));
-            acc
-        }),
     };
 
     let environment = match environment {
-        Some(vec) => {
-            debug!("Env vec: {:?}", vec);
-            Some(parse_environment(&vec[0].1)?)
-        }
+        Some(vec) => Some(parse_environment(&vec)?),
         None => None,
     };
 
@@ -238,26 +243,23 @@ pub fn parse_exec_section(
         group,
         stderr_path,
         stdout_path,
-        supplementary_groups,
+        supplementary_groups: split_list(supplementary_groups.unwrap_or_default()),
         environment,
     })
 }
 
+/// `[Install]` is only read by `systemctl enable`, which turns it into `.wants/` and
+/// `.requires/` symlinks. At runtime the symlinks are what counts, so this section is
+/// parsed (for the control interface) but does not create dependencies.
 pub fn parse_install_section(
-    mut section: ParsedSection,
+    section: &mut ParsedSection,
 ) -> Result<ParsedInstallSection, ParsingErrorReason> {
     let wantedby = section.remove("WANTEDBY");
     let requiredby = section.remove("REQUIREDBY");
 
-    if !section.is_empty() {
-        return Err(ParsingErrorReason::UnusedSetting(
-            section.keys().next().unwrap().to_owned(),
-        ));
-    }
-
     Ok(ParsedInstallSection {
-        wanted_by: map_tupels_to_second(wantedby.unwrap_or_default()),
-        required_by: map_tupels_to_second(requiredby.unwrap_or_default()),
+        wanted_by: split_list(wantedby.unwrap_or_default()),
+        required_by: split_list(requiredby.unwrap_or_default()),
     })
 }
 
@@ -299,37 +301,4 @@ pub fn get_file_list(path: &PathBuf) -> Result<Vec<std::fs::DirEntry>, ParsingEr
     files.sort_by(|l, r| l.path().cmp(&r.path()));
 
     Ok(files)
-}
-
-pub fn parse_section(lines: &[&str]) -> ParsedSection {
-    let mut entries: ParsedSection = HashMap::new();
-
-    let mut entry_number = 0;
-    for line in lines {
-        //ignore comments
-        if line.starts_with('#') {
-            continue;
-        }
-
-        //check if this is a key value pair
-        let pos = if let Some(pos) = line.find(|c| c == '=') {
-            pos
-        } else {
-            continue;
-        };
-        let (name, value) = line.split_at(pos);
-
-        let value = value.trim_start_matches('=');
-        let value = value.trim();
-        let name = name.trim().to_uppercase();
-        let values: Vec<String> = value.split(',').map(|x| x.into()).collect();
-
-        let vec = entries.entry(name).or_insert_with(Vec::new);
-        for value in values {
-            vec.push((entry_number, value));
-            entry_number += 1;
-        }
-    }
-
-    entries
 }

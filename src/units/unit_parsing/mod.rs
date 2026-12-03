@@ -113,8 +113,40 @@ pub enum NotifyKind {
 
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub enum ServiceRestart {
-    Always,
     No,
+    Always,
+    OnSuccess,
+    OnFailure,
+    OnAbnormal,
+    OnAbort,
+    OnWatchdog,
+}
+
+impl ServiceRestart {
+    /// Whether a service that exited this way should be restarted, following the table in
+    /// systemd.service(5). Timeouts and the watchdog are not tracked yet, so on-watchdog
+    /// never restarts and on-abnormal only reacts to signals.
+    pub fn should_restart(&self, termination: &crate::signal_handler::ChildTermination) -> bool {
+        use crate::signal_handler::ChildTermination;
+        use nix::sys::signal::Signal;
+        let clean_signal = |sig: &Signal| {
+            matches!(
+                sig,
+                Signal::SIGHUP | Signal::SIGINT | Signal::SIGTERM | Signal::SIGPIPE
+            )
+        };
+        let (clean, unclean_signal) = match termination {
+            ChildTermination::Exit(code) => (*code == 0, false),
+            ChildTermination::Signal(sig) => (clean_signal(sig), !clean_signal(sig)),
+        };
+        match self {
+            ServiceRestart::No | ServiceRestart::OnWatchdog => false,
+            ServiceRestart::Always => true,
+            ServiceRestart::OnSuccess => clean,
+            ServiceRestart::OnFailure => !clean,
+            ServiceRestart::OnAbnormal | ServiceRestart::OnAbort => unclean_signal,
+        }
+    }
 }
 
 #[derive(Clone, Eq, PartialEq, Debug)]

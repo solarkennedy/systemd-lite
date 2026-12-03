@@ -8,16 +8,20 @@ pub fn parse_target(
     let mut install_config = None;
     let mut unit_config = None;
 
-    for (name, section) in parsed_file {
+    for (name, mut section) in parsed_file {
         match name.as_str() {
             "[Unit]" => {
-                unit_config = Some(parse_unit_section(section)?);
+                unit_config = Some(parse_unit_section(&mut section)?);
             }
             "[Install]" => {
-                install_config = Some(parse_install_section(section)?);
+                install_config = Some(parse_install_section(&mut section)?);
             }
-            _ => return Err(ParsingErrorReason::UnknownSection(name.to_owned())),
+            _ => {
+                warn_unknown_section(&name, path);
+                continue;
+            }
         }
+        warn_unused(&section, &name, path);
     }
 
     Ok(ParsedTargetConfig {

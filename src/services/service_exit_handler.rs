@@ -122,11 +122,7 @@ pub fn service_exit_handler(
                 code
             );
 
-            if srvc.conf.restart == ServiceRestart::Always {
-                true
-            } else {
-                false
-            }
+            srvc.conf.restart.should_restart(&code)
         } else {
             false
         }

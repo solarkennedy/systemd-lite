@@ -10,23 +10,30 @@ pub fn parse_socket(
     let mut install_config = None;
     let mut unit_config = None;
 
-    for (name, section) in parsed_file {
+    for (name, mut section) in parsed_file {
         match name.as_str() {
             "[Socket]" => {
-                socket_config = match parse_socket_section(section) {
+                socket_config = match parse_socket_section(&mut section) {
                     Ok(conf) => Some(conf),
                     Err(e) => return Err(e),
                 };
             }
             "[Unit]" => {
-                unit_config = Some(parse_unit_section(section)?);
+                unit_config = Some(parse_unit_section(&mut section)?);
             }
             "[Install]" => {
-                install_config = Some(parse_install_section(section)?);
+                install_config = Some(parse_install_section(&mut section)?);
             }
 
-            _ => return Err(ParsingErrorReason::UnknownSection(name.to_owned())),
+            _ => {
+
+                warn_unknown_section(&name, path);
+
+                continue;
+
+            }
         }
+        warn_unused(&section, &name, path);
     }
 
     let socket_config = match socket_config {
@@ -63,7 +70,7 @@ fn parse_unix_addr(addr: &str) -> Result<String, ()> {
 }
 
 fn parse_socket_section(
-    mut section: ParsedSection,
+    section: &mut ParsedSection,
 ) -> Result<ParsedSocketSection, ParsingErrorReason> {
     let fdname = section.remove("FILEDESCRIPTORNAME");
     let services = section.remove("SERVICE");
@@ -72,28 +79,9 @@ fn parse_socket_section(
     let seqpacks = section.remove("LISTENSEQUENTIALPACKET");
     let fifos = section.remove("LISTENFIFO");
 
-    let exec_config = super::parse_exec_section(&mut section)?;
+    let exec_config = super::parse_exec_section(section)?;
 
-    if !section.is_empty() {
-        return Err(ParsingErrorReason::UnusedSetting(
-            section.keys().next().unwrap().to_owned(),
-        ));
-    }
-    let fdname = match fdname {
-        None => None,
-        Some(mut vec) => {
-            if vec.len() > 1 {
-                return Err(ParsingErrorReason::SettingTooManyValues(
-                    "FileDescriptorName".to_owned(),
-                    super::map_tupels_to_second(vec),
-                ));
-            } else if vec.len() == 0 {
-                None
-            } else {
-                Some(vec.remove(0).1)
-            }
-        }
-    };
+    let fdname = last_value(fdname);
 
     let services = services
         .map(|vec| super::map_tupels_to_second(vec))

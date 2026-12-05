@@ -65,13 +65,16 @@ pub fn wait_for_service(
                             conf.exec.to_string(),
                             format!("{:?}", duration_timeout),
                         ));
-                    } else {
-                        let duration_till_timeout = duration_timeout - duration_elapsed;
-                        stream
-                            .set_read_timeout(Some(duration_till_timeout))
-                            .unwrap();
                     }
                 }
+                // Wait in short slices so a service that dies before READY=1 is noticed
+                // promptly instead of at the end of the (by default 90s) start timeout.
+                let slice = std::time::Duration::from_millis(100);
+                let slice = match duration_timeout {
+                    Some(t) => slice.min(t.saturating_sub(start_time.elapsed())).max(std::time::Duration::from_millis(1)),
+                    None => slice,
+                };
+                stream.set_read_timeout(Some(slice)).unwrap();
                 let bytes = match stream.recv(&mut buf[..]) {
                     Ok(bytes) => bytes,
                     Err(e) => match e.kind() {
@@ -97,6 +100,19 @@ pub fn wait_for_service(
         }
         ServiceType::Simple => {
             trace!("[FORK_PARENT] service {} doesnt notify", name);
+        }
+        ServiceType::Forking => {
+            let launcher = srvc.pid.unwrap();
+            let code = wait_for_helper_exit(pid_table, launcher, start_time, duration_timeout)
+                .ok_or_else(|| {
+                    RunCmdError::Timeout(conf.exec.to_string(), format!("{:?}", duration_timeout))
+                })?;
+            if !code.success() && !conf.exec.prefixes.contains(&CommandlinePrefix::Minus) {
+                return Err(RunCmdError::BadExitCode(conf.exec.to_string(), code));
+            }
+            let main = find_forked_main_pid(conf, pid_table, start_time, duration_timeout)
+                .map_err(|e| RunCmdError::Generic(format!("{}: {}", name, e)))?;
+            srvc.pid = Some(main);
         }
         ServiceType::OneShot => {
             trace!(
@@ -208,4 +224,93 @@ pub fn wait_for_service(
         }
     }
     Ok(())
+}
+
+/// Poll the pid table until `pid` (registered as a helper) has exited. None on timeout.
+fn wait_for_helper_exit(
+    pid_table: &std::sync::Mutex<PidTable>,
+    pid: nix::unistd::Pid,
+    start_time: std::time::Instant,
+    timeout: Option<std::time::Duration>,
+) -> Option<crate::signal_handler::ChildTermination> {
+    let mut sleep = std::time::Duration::from_micros(50);
+    loop {
+        {
+            let mut table = pid_table.lock().unwrap();
+            if let Some(PidEntry::HelperExited(_)) = table.get(&pid) {
+                if let Some(PidEntry::HelperExited(code)) = table.remove(&pid) {
+                    return Some(code);
+                }
+            }
+        }
+        if let Some(t) = timeout {
+            if start_time.elapsed() >= t {
+                return None;
+            }
+        }
+        std::thread::sleep(sleep);
+        sleep = (sleep * 2).min(std::time::Duration::from_millis(10));
+    }
+}
+
+/// The daemon a Type=forking service left behind: from PIDFile= (waiting for it to
+/// appear, like systemd), else the one child of ours that no service owns yet.
+fn find_forked_main_pid(
+    conf: &ServiceConfig,
+    pid_table: &std::sync::Mutex<PidTable>,
+    start_time: std::time::Instant,
+    timeout: Option<std::time::Duration>,
+) -> Result<nix::unistd::Pid, String> {
+    if let Some(pid_file) = &conf.pid_file {
+        loop {
+            if let Ok(content) = std::fs::read_to_string(pid_file) {
+                if let Ok(raw) = content.trim().parse::<i32>() {
+                    let pid = nix::unistd::Pid::from_raw(raw);
+                    if raw > 0 && nix::sys::signal::kill(pid, None).is_ok() {
+                        return Ok(pid);
+                    }
+                }
+            }
+            if let Some(t) = timeout {
+                if start_time.elapsed() >= t {
+                    return Err(format!(
+                        "PIDFile {} did not name a running process in time",
+                        pid_file.display()
+                    ));
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    // No PIDFile=: our children that aren't in the pid table. With no cgroups this can't
+    // tell two services apart that fork at the same moment, hence the error then.
+    let me = nix::unistd::getpid().as_raw();
+    let known: Vec<nix::unistd::Pid> = pid_table.lock().unwrap().keys().cloned().collect();
+    let mut candidates = Vec::new();
+    for entry in std::fs::read_dir("/proc").map_err(|e| e.to_string())?.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        // the comm field may contain spaces; the fields after it start after the last ')'
+        let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) else {
+            continue;
+        };
+        let ppid: i32 = rest.split_whitespace().nth(1).and_then(|p| p.parse().ok()).unwrap_or(0);
+        let pid = nix::unistd::Pid::from_raw(pid);
+        if ppid == me && !known.contains(&pid) {
+            candidates.push(pid);
+        }
+    }
+    match candidates.as_slice() {
+        [one] => Ok(*one),
+        [] => Err("the daemon exited, or could not be found (set PIDFile=)".into()),
+        _ => Err(format!(
+            "cannot tell which of {:?} is the main process (set PIDFile=)",
+            candidates
+        )),
+    }
 }

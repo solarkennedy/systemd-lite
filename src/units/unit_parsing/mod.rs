@@ -61,6 +61,7 @@ pub struct ParsedSocketSection {
     pub exec_section: ParsedExecSection,
 }
 pub struct ParsedServiceSection {
+    pub pid_file: Option<PathBuf>,
     pub restart: ServiceRestart,
     pub restart_sec: std::time::Duration,
     pub accept: bool,
@@ -135,6 +136,9 @@ pub struct ExecDirectories {
 #[derive(Clone, Copy, Eq, PartialEq, Hash, Debug)]
 pub enum ServiceType {
     Simple,
+    /// ExecStart= forks a daemon and exits; the daemon (from PIDFile= or found) is the
+    /// main process.
+    Forking,
     Notify,
     Dbus,
     OneShot,

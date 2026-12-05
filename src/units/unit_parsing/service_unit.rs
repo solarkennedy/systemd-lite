@@ -160,6 +160,7 @@ fn parse_service_section(
     let stoptimeout = last_value(section.remove("TIMEOUTSTOPSEC"));
     let generaltimeout = last_value(section.remove("TIMEOUTSEC"));
 
+    let pid_file = last_value(section.remove("PIDFILE")).map(PathBuf::from);
     let restart = last_value(section.remove("RESTART"));
     let restart_sec = last_value(section.remove("RESTARTSEC"));
     let sockets = section.remove("SOCKETS");
@@ -194,6 +195,7 @@ fn parse_service_section(
         None | Some("simple") | Some("exec") | Some("idle") => ServiceType::Simple,
         Some("notify") | Some("notify-reload") => ServiceType::Notify,
         Some("oneshot") => ServiceType::OneShot,
+        Some("forking") => ServiceType::Forking,
         Some("dbus") => {
             if cfg!(feature = "dbus_support") {
                 ServiceType::Dbus
@@ -270,6 +272,7 @@ fn parse_service_section(
     Ok(ParsedServiceSection {
         srcv_type,
         notifyaccess,
+        pid_file,
         restart,
         restart_sec,
         accept,

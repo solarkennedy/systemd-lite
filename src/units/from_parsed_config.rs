@@ -56,6 +56,7 @@ pub fn unit_from_parsed_service(conf: ParsedServiceConfig) -> Result<Unit, Strin
                 sockets: sockets,
                 accept: conf.srvc.accept,
                 dbus_name: conf.srvc.dbus_name,
+                pid_file: conf.srvc.pid_file,
                 restart: conf.srvc.restart,
                 restart_sec: conf.srvc.restart_sec,
                 notifyaccess: conf.srvc.notifyaccess,

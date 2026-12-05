@@ -22,8 +22,12 @@ where
         .iter()
         .fold(HashMap::new(), |mut map, (id, srvc_unit)| {
             if let Specific::Service(srvc) = &srvc_unit.specific {
-                let state = &*srvc.state.read().unwrap();
-                f(&mut map, &state.srvc, id.clone());
+                // A service being started (or stopped) holds its state lock for the whole
+                // operation and reads its own streams meanwhile. Skip it rather than
+                // stalling every other service's output; the eventfd fires when it's done.
+                if let Ok(state) = srvc.state.try_read() {
+                    f(&mut map, &state.srvc, id.clone());
+                }
             }
             map
         })
@@ -61,7 +65,10 @@ pub fn handle_all_streams(run_info: ArcMutRuntimeInfo) {
                     if fdset.contains(*fd) {
                         if let Some(srvc_unit) = unit_table.get(id) {
                             if let Specific::Service(srvc) = &srvc_unit.specific {
-                                let mut_state = &mut *srvc.state.write().unwrap();
+                                let Ok(mut guard) = srvc.state.try_write() else {
+                                    continue;
+                                };
+                                let mut_state = &mut *guard;
                                 if let Some(socket) = &mut_state.srvc.notifications {
                                     let old_flags =
                                         nix::fcntl::fcntl(*fd, nix::fcntl::FcntlArg::F_GETFL)
@@ -143,7 +150,10 @@ pub fn handle_all_std_out(run_info: ArcMutRuntimeInfo) {
                         if let Some(srvc_unit) = unit_table.get(id) {
                             let name = srvc_unit.id.name.clone();
                             if let Specific::Service(srvc) = &srvc_unit.specific {
-                                let mut_state = &mut *srvc.state.write().unwrap();
+                                let Ok(mut guard) = srvc.state.try_write() else {
+                                    continue;
+                                };
+                                let mut_state = &mut *guard;
                                 let status = srvc_unit.common.status.read().unwrap();
 
                                 let old_flags =
@@ -212,7 +222,10 @@ pub fn handle_all_std_err(run_info: ArcMutRuntimeInfo) {
                         if let Some(srvc_unit) = unit_table.get(id) {
                             let name = srvc_unit.id.name.clone();
                             if let Specific::Service(srvc) = &srvc_unit.specific {
-                                let mut_state = &mut *srvc.state.write().unwrap();
+                                let Ok(mut guard) = srvc.state.try_write() else {
+                                    continue;
+                                };
+                                let mut_state = &mut *guard;
                                 let status = srvc_unit.common.status.read().unwrap();
 
                                 let old_flags =
@@ -267,14 +280,12 @@ pub fn handle_notification_message(msg: &str, srvc: &mut Service, name: &str) {
     }
 }
 
+/// The buffer holds whole datagrams from NOTIFY_SOCKET. Each datagram is complete: a
+/// newline-separated list of assignments where the last one needs no trailing newline
+/// (sd_notify(3)), so process everything and clear the buffer.
 pub fn handle_notifications_from_buffer(srvc: &mut Service, name: &str) {
-    while srvc.notifications_buffer.contains('\n') {
-        let (line, rest) = srvc
-            .notifications_buffer
-            .split_at(srvc.notifications_buffer.find('\n').unwrap());
-        let line = line.to_owned();
-        srvc.notifications_buffer = rest[1..].to_owned();
-
-        handle_notification_message(&line, srvc, name);
+    let buffer = std::mem::take(&mut srvc.notifications_buffer);
+    for line in buffer.split('\n').filter(|l| !l.is_empty()) {
+        handle_notification_message(line, srvc, name);
     }
 }

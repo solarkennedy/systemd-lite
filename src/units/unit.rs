@@ -880,6 +880,7 @@ pub struct PlatformSpecificServiceFields {}
 #[derive(Clone, Eq, PartialEq, Debug)]
 /// The immutable config of a service unit
 pub struct ServiceConfig {
+    pub pid_file: Option<std::path::PathBuf>,
     pub restart: ServiceRestart,
     pub restart_sec: std::time::Duration,
     pub accept: bool,

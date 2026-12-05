@@ -213,7 +213,14 @@ impl Service {
                 )
                 .map_err(|e| ServiceErrorReason::StartFailed(e))?;
                 if let Some(new_pid) = self.pid {
-                    pid_table_locked.insert(new_pid, PidEntry::Service(id.clone(), conf.srcv_type));
+                    // For Type=forking this is only the launcher; its exit is collected by
+                    // wait_for_service, which then finds the daemon.
+                    let entry = if conf.srcv_type == ServiceType::Forking {
+                        PidEntry::Helper(id.clone(), name.to_owned())
+                    } else {
+                        PidEntry::Service(id.clone(), conf.srcv_type)
+                    };
+                    pid_table_locked.insert(new_pid, entry);
                 }
             }
 
@@ -225,6 +232,10 @@ impl Service {
                     }
                 },
             )?;
+            if conf.srcv_type == ServiceType::Forking {
+                self.adopt_forked_daemon(conf, id.clone(), name, run_info)
+                    .map_err(ServiceErrorReason::StartFailed)?;
+            }
             self.run_poststart(conf, id.clone(), name, run_info.clone())
                 .map_err(|poststart_err| {
                     match self.run_poststop(conf, id.clone(), name, run_info.clone()) {
@@ -245,12 +256,43 @@ impl Service {
         }
     }
 
+    /// Type=forking: wait_for_service set self.pid to the daemon. Make it the main process
+    /// and its process group the service's (daemons usually setsid() away from ours).
+    fn adopt_forked_daemon(
+        &mut self,
+        conf: &ServiceConfig,
+        id: UnitId,
+        name: &str,
+        run_info: &RuntimeInfo,
+    ) -> Result<(), RunCmdError> {
+        let pid = self.pid.ok_or_else(|| RunCmdError::Generic(format!("{}: no main PID", name)))?;
+        {
+            let mut pid_table = run_info.pid_table.lock().unwrap();
+            pid_table.insert(pid, PidEntry::Service(id, conf.srcv_type));
+        }
+        // It could have died before it was registered; then its exit was ignored.
+        if nix::sys::signal::kill(pid, None).is_err() {
+            run_info.pid_table.lock().unwrap().remove(&pid);
+            return Err(RunCmdError::Generic(format!(
+                "{}: main process {} exited during startup",
+                name, pid
+            )));
+        }
+        if let Ok(pgid) = nix::unistd::getpgid(Some(pid)) {
+            self.process_group = Some(nix::unistd::Pid::from_raw(-pgid.as_raw()));
+        }
+        trace!("{}: main PID {}", name, pid);
+        Ok(())
+    }
+
     pub fn kill_all_remaining_processes(&mut self, conf: &ServiceConfig, name: &str) {
         trace!("Kill all process for {}", name);
         if let Some(proc_group) = self.process_group {
             // TODO handle these errors
             match nix::sys::signal::kill(proc_group, nix::sys::signal::Signal::SIGKILL) {
                 Ok(_) => trace!("Success killing process group for service {}", name,),
+                // nothing left in the group: the normal case after a clean stop
+                Err(nix::errno::Errno::ESRCH) => trace!("No processes left for service {}", name),
                 Err(e) => error!("Error killing process group for service {}: {}", name, e,),
             }
         } else {

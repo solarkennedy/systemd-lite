@@ -96,6 +96,12 @@ check "sshd running"          in_ns pgrep -x sshd
 check "sshd listening on 22"  in_ns sh -c 'ss -ltnH | grep -q ":22 "'
 check "nginx serving on 80"   in_ns curl -fsS -o /dev/null http://127.0.0.1/
 check "no zombies"            in_ns sh -c '! ps -eo stat | grep -q "^Z"'
+old_sshd=$(in_ns pgrep -x sshd)
+in_ns kill -KILL "$old_sshd"
+sleep 1
+check "sshd restarted after SIGKILL (Restart=on-failure)" \
+    in_ns sh -c "p=\$(pgrep -x sshd) && [ \"\$p\" != '$old_sshd' ]"
+check "no zombies after the crash" in_ns sh -c '! ps -eo stat | grep -q "^Z"'
 
 echo "== SIGTERM to PID 1"
 start=$(date +%s.%N)

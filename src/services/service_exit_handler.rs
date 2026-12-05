@@ -18,12 +18,30 @@ pub fn service_exit_handler_new_thread(
             // restart unless the unit was stopped in the meantime.
             Ok(Some((id, delay))) => {
                 std::thread::sleep(delay);
+                // If it died while starting, let that start attempt fail first.
+                let status = loop {
+                    let status = run_info
+                        .read()
+                        .unwrap()
+                        .unit_table
+                        .get(&id)
+                        .map(|u| u.common.status.read().unwrap().clone());
+                    if status != Some(UnitStatus::Starting) {
+                        break status;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                };
                 let run_info = &*run_info.read().unwrap();
-                let still_wanted = run_info
-                    .unit_table
-                    .get(&id)
-                    .map(|u| u.common.status.read().unwrap().is_started())
-                    .unwrap_or(false);
+                // Restart after a crash while running, or after a failed start; not if the
+                // unit was stopped on purpose (shutdown, control interface) meanwhile.
+                let still_wanted = matches!(
+                    status,
+                    Some(UnitStatus::Started(_))
+                        | Some(UnitStatus::Stopped(StatusStopped::StoppedUnexpected, _))
+                );
+                if !still_wanted {
+                    trace!("Not restarting {}: status is now {:?}", id.name, status);
+                }
                 if still_wanted {
                     trace!("Restart service {} after it died", id.name);
                     if let Err(e) = crate::units::reactivate_unit(id, run_info) {

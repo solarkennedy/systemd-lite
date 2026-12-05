@@ -56,6 +56,8 @@ pub fn run_service_manager() {
         }
     }
 
+    crate::services::exec_env::capture_manager_environment(conf.pass_environment);
+
     crate::platform::become_subreaper(true);
 
     let run_info = prepare_runtimeinfo(&conf, cli_args.dry_run);

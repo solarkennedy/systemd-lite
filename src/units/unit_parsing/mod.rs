@@ -136,6 +136,11 @@ pub struct ParsedExecSection {
     pub supplementary_groups: Vec<String>,
     pub environment: Option<EnvVars>,
     pub environment_files: Vec<EnvironmentFile>,
+    /// PassEnvironment=: variables taken from the manager's environment even when passing
+    /// it all is switched off.
+    pub pass_environment: Vec<String>,
+    /// UnsetEnvironment=: names, or exact NAME=VALUE assignments, removed at the end.
+    pub unset_environment: Vec<String>,
     pub working_directory: Option<WorkingDirectory>,
     pub directories: ExecDirectories,
 }

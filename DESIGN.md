@@ -16,7 +16,9 @@ tested end to end (`tools/e2e-debian.sh`) on a stock Debian trixie image with ng
 
 - unit loading along systemd's search path, masks, aliases, `.wants/`/`.requires/`,
   built-in standard targets for images without systemd, systemd's own units skipped
-- exec environment: Environment=/EnvironmentFile=, `$VAR` expansion, User=/Group=,
+- exec environment: the container's environment is passed to services (unlike
+  systemd; switchable), Environment=/EnvironmentFile=/PassEnvironment=/
+  UnsetEnvironment=, `$VAR` expansion, User=/Group=,
   WorkingDirectory=, RuntimeDirectory= & co, PATH lookup, argv[0]
 - Type=simple/exec/notify/forking/oneshot, Restart= (all policies), RestartSec=,
   start limits, FailureAction=/SuccessAction= with exit statuses

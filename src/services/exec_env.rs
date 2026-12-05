@@ -11,21 +11,58 @@ pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bi
 
 pub type Env = Vec<(String, String)>;
 
+/// The manager's own environment as captured at startup, and whether all of it goes to
+/// the services (config `pass.environment`). Unset in tests: then nothing is passed.
+static MANAGER_ENV: std::sync::OnceLock<(Env, bool)> = std::sync::OnceLock::new();
+
+/// Variables never passed on from the manager: our own configuration, and those that are
+/// set per service (passing the manager's would point services at the wrong sockets).
+fn is_manager_only(key: &str) -> bool {
+    key.starts_with("SYSTEMD_LITE_")
+        || matches!(
+            key,
+            "NOTIFY_SOCKET" | "LISTEN_FDS" | "LISTEN_FDNAMES" | "LISTEN_PID" | "MAINPID"
+                | "WATCHDOG_PID" | "WATCHDOG_USEC" | "INVOCATION_ID"
+        )
+}
+
+/// Capture the manager's environment for the services. Call once at startup.
+pub fn capture_manager_environment(pass_all: bool) {
+    let env: Env = std::env::vars().filter(|(k, _)| !is_manager_only(k)).collect();
+    let _ = MANAGER_ENV.set((env, pass_all));
+}
+
 fn set(env: &mut Env, key: &str, value: String) {
     env.retain(|(k, _)| k != key);
     env.push((key.to_owned(), value));
 }
 
-/// The environment for the service's processes. Like systemd (and unlike a shell), it
-/// starts clean rather than inheriting the manager's: PATH; USER, LOGNAME, HOME and
-/// SHELL if `User=` is set; the *_DIRECTORY variables; then `Environment=`, then
-/// `EnvironmentFile=` (later ones override earlier ones). `main_pid` sets $MAINPID.
+/// The environment for the service's processes, each step overriding the ones before:
+///
+/// 1. PATH (systemd's default for services)
+/// 2. the manager's environment, i.e. what the container runtime gave PID 1. systemd
+///    starts services with a clean environment instead; with `pass.environment` off,
+///    only the variables named in `PassEnvironment=` are passed, as in systemd
+/// 3. USER, LOGNAME, HOME and SHELL if `User=` is set
+/// 4. RUNTIME_DIRECTORY & co
+/// 5. `Environment=`, then `EnvironmentFile=`
+/// 6. `UnsetEnvironment=` removes variables
+///
+/// `main_pid` sets $MAINPID.
 pub fn service_environment(
     conf: &ServiceConfig,
     main_pid: Option<nix::unistd::Pid>,
 ) -> Result<Env, String> {
     let exec = &conf.exec_config;
     let mut env: Env = vec![("PATH".to_owned(), DEFAULT_PATH.to_owned())];
+
+    if let Some((manager_env, pass_all)) = MANAGER_ENV.get() {
+        for (k, v) in manager_env {
+            if *pass_all || exec.pass_environment.contains(k) {
+                set(&mut env, k, v.clone());
+            }
+        }
+    }
 
     if exec.user_name.is_some() {
         if let Ok(Some(user)) = nix::unistd::User::from_uid(exec.user) {
@@ -71,6 +108,14 @@ pub fn service_environment(
                     e
                 ))
             }
+        }
+    }
+
+    for unset in &exec.unset_environment {
+        match unset.split_once('=') {
+            // NAME=VALUE only removes that exact assignment
+            Some((k, v)) => env.retain(|(ek, ev)| !(ek == k && ev == v)),
+            None => env.retain(|(ek, _)| ek != unset),
         }
     }
 

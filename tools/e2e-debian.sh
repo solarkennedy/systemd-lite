@@ -69,7 +69,7 @@ start_container() {
         mount -t tmpfs tmpfs $root/run
         mount -t tmpfs tmpfs $root/tmp
         hostname e2e
-        exec chroot $root /usr/lib/systemd-lite/systemd-lite' > $log 2>&1; echo container-exit=\$? >> $log" &
+        exec env E2E_FROM_RUNTIME=hello chroot $root /usr/lib/systemd-lite/systemd-lite' > $log 2>&1; echo container-exit=\$? >> $log" &
     pid1=""
     for _ in $(seq 50); do
         pid1=$(pgrep -f '^/usr/lib/systemd-lite/systemd-lite$') && break
@@ -127,6 +127,8 @@ check "sshd running"          in_ns pgrep -x sshd
 check "sshd listening on 22"  in_ns sh -c 'ss -ltnH | grep -q ":22 "'
 check "nginx serving on 80"   in_ns curl -fsS -o /dev/null http://127.0.0.1/
 check "no zombies"            in_ns sh -c '! ps -eo stat | grep -q "^Z"'
+check "services see the container's environment" \
+    in_ns sh -c 'tr "\0" "\n" < /proc/$(pgrep -x cron)/environ | grep -qx E2E_FROM_RUNTIME=hello'
 old_sshd=$(in_ns pgrep -x sshd)
 in_ns kill -KILL "$old_sshd"
 sleep 1

@@ -204,6 +204,8 @@ impl std::convert::TryFrom<ParsedExecSection> for ExecConfig {
             stdout_path: parsed.stdout_path,
             environment: parsed.environment,
             environment_files: parsed.environment_files,
+            pass_environment: parsed.pass_environment,
+            unset_environment: parsed.unset_environment,
             working_directory: parsed.working_directory,
             directories: parsed.directories,
         })

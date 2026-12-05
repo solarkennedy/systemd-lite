@@ -113,6 +113,25 @@ log:
 `StandardOutput=`/`StandardError=` set to `journal`, `syslog`, `kmsg` or `tty` are
 treated as this default; `null`, `file:`, `append:` and `truncate:` work as in systemd.
 
+### Environment
+
+Services inherit the container's environment: the variables the runtime gives PID 1
+(Kubernetes `env:`/`envFrom:`, `docker run -e`) reach every service. This differs from
+systemd, which starts services with a clean environment, but it's how containers are
+configured. The unit's own settings still win. In order, each step overriding the
+ones before:
+
+1. `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`
+2. the container's environment, except systemd-lite's own `SYSTEMD_LITE_*` settings and
+   the per-service `NOTIFY_SOCKET`, `LISTEN_*` and `MAINPID`
+3. `USER`, `LOGNAME`, `HOME` and `SHELL` of `User=`, if set
+4. `RUNTIME_DIRECTORY` and the other `*_DIRECTORY` variables
+5. `Environment=`, then `EnvironmentFile=`
+6. `UnsetEnvironment=` removes variables
+
+Set `pass_environment` to `false` for systemd's behaviour: then only the variables a
+unit names in `PassEnvironment=` are passed.
+
 ### Signals
 
 | Signal | Effect |
@@ -161,6 +180,7 @@ is read if it exists. Environment variables win.
 |---|---|---|---|
 | `SYSTEMD_LITE_TARGET_UNIT` | `target_unit` | `default.target` | the unit to start |
 | `SYSTEMD_LITE_UNIT_DIRS` | `unit_dirs` (list) | systemd's search path | where to look for unit files (one directory in the variable) |
+| `SYSTEMD_LITE_PASS_ENVIRONMENT` | `pass_environment` | `true` | pass the container's environment to all services (`false`: only `PassEnvironment=` names) |
 | `SYSTEMD_LITE_FAILURE_ACTION` | `failure_action` | `exit` | what a unit failing for good does without its own `FailureAction=`: `exit` or `none` |
 | `SYSTEMD_LITE_SHUTDOWN_TIMEOUT` | `shutdown_timeout` | `25` | seconds allowed for stopping everything |
 | `SYSTEMD_LITE_LOG_LEVEL` | `log_level` | `info` | `error`, `warn`, `info`, `debug` or `trace` |
@@ -204,7 +224,7 @@ warning and ignored, so real distribution unit files load.
   `Restart=` (all policies), `RestartSec=`, `TimeoutStartSec=`, `TimeoutStopSec=`,
   `TimeoutSec=`, `NotifyAccess=`, `Sockets=`
 - Process settings: `User=`, `Group=`, `SupplementaryGroups=`, `Environment=`,
-  `EnvironmentFile=`, `WorkingDirectory=`, `StandardOutput=`, `StandardError=`,
+  `EnvironmentFile=`, `PassEnvironment=`, `UnsetEnvironment=`, `WorkingDirectory=`, `StandardOutput=`, `StandardError=`,
   `RuntimeDirectory=`, `StateDirectory=`, `CacheDirectory=`, `LogsDirectory=`,
   `ConfigurationDirectory=` (and their `*Mode=`), `RuntimeDirectoryPreserve=`
 - `[Socket]`: `ListenStream=`, `ListenDatagram=`, `ListenSequentialPacket=`,
@@ -236,6 +256,7 @@ Settings that need cgroups, namespaces or privileges a container doesn't have:
   which is why systemd images need `STOPSIGNAL SIGRTMIN+3`. Kubernetes always sends
   `SIGTERM`, so systemd-lite treats it as shutdown.
 - **A unit failing for good stops the container** by default (see above).
+- **Services inherit the container's environment** (see [Environment](#environment)).
 - **No cgroups.** Each service runs in its own session and process group, and that is
   how its processes are found and killed. A daemon that calls `setsid()` again escapes
   this; for `Type=forking` services the daemon's own process group is used instead.

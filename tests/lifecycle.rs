@@ -244,3 +244,61 @@ fn failed_assertion_fails_the_unit() {
     assert_eq!(wait(&mut child, Duration::from_secs(10)), Some(1), "{}", s.log());
     assert!(!running("/bin/sleep 6211"));
 }
+
+fn scenario_dir(tag: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("systemd-lite-it-{}-{}", tag, std::process::id()))
+}
+
+/// A oneshot that writes "$FOO|$BAR|$SYSTEMD_LITE_TARGET_UNIT" into `out`.
+fn env_dumper(out: &PathBuf, extra: &str) -> String {
+    format!(
+        "[Service]\nType=oneshot\n{}\nExecStart=/bin/sh -c 'echo \"$FOO|$BAR|$SYSTEMD_LITE_TARGET_UNIT\" > {}'\n",
+        extra,
+        out.display()
+    )
+}
+
+/// Containers get their configuration through PID 1's environment (Kubernetes env:,
+/// docker run -e), so services inherit it, unlike under systemd. Unit settings win.
+#[test]
+fn services_inherit_the_container_environment() {
+    let dir = scenario_dir("env");
+    let s = Scenario::new(
+        "env",
+        &[
+            ("plain.service", &env_dumper(&dir.join("plain"), "")),
+            (
+                "unit.service",
+                &env_dumper(&dir.join("unit"), "Environment=BAR=from-unit\nUnsetEnvironment=FOO"),
+            ),
+        ],
+    );
+    let mut child = s.start(&[("FOO", "from-container"), ("BAR", "from-container")]);
+    assert_eq!(wait(&mut child, Duration::from_secs(10)), Some(0), "{}", s.log());
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    // systemd-lite's own settings are not passed on
+    assert_eq!(read("plain").trim(), "from-container|from-container|");
+    assert_eq!(read("unit").trim(), "|from-unit|");
+}
+
+/// With pass.environment off it's systemd's behaviour: only PassEnvironment= names.
+#[test]
+fn pass_environment_off_is_like_systemd() {
+    let dir = scenario_dir("noenv");
+    let s = Scenario::new(
+        "noenv",
+        &[
+            ("plain.service", &env_dumper(&dir.join("plain"), "")),
+            ("pass.service", &env_dumper(&dir.join("pass"), "PassEnvironment=FOO")),
+        ],
+    );
+    let mut child = s.start(&[
+        ("FOO", "from-container"),
+        ("BAR", "from-container"),
+        ("SYSTEMD_LITE_PASS_ENVIRONMENT", "false"),
+    ]);
+    assert_eq!(wait(&mut child, Duration::from_secs(10)), Some(0), "{}", s.log());
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    assert_eq!(read("plain").trim(), "||");
+    assert_eq!(read("pass").trim(), "from-container||");
+}

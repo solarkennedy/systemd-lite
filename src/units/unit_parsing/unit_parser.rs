@@ -299,6 +299,13 @@ pub fn parse_exec_section(
     let supplementary_groups = section.remove("SUPPLEMENTARYGROUPS");
     let environment = section.remove("ENVIRONMENT");
     let environment_files = section.remove("ENVIRONMENTFILE");
+    let pass_environment = split_list(section.remove("PASSENVIRONMENT").unwrap_or_default());
+    let unset_environment = section
+        .remove("UNSETENVIRONMENT")
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|(_, v)| shlex::split(v).unwrap_or_default())
+        .collect::<Vec<_>>();
     let working_directory = last_value(section.remove("WORKINGDIRECTORY"));
 
     let mode = |key: &str, section: &mut ParsedSection| -> Result<Option<u32>, ParsingErrorReason> {
@@ -392,6 +399,8 @@ pub fn parse_exec_section(
         supplementary_groups: split_list(supplementary_groups.unwrap_or_default()),
         environment,
         environment_files,
+        pass_environment,
+        unset_environment,
         working_directory,
         directories,
     })

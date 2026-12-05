@@ -923,6 +923,8 @@ pub struct ExecConfig {
     pub stderr_path: Option<StdIoOption>,
     pub environment: Option<EnvVars>,
     pub environment_files: Vec<EnvironmentFile>,
+    pub pass_environment: Vec<String>,
+    pub unset_environment: Vec<String>,
     pub working_directory: Option<WorkingDirectory>,
     pub directories: ExecDirectories,
 }

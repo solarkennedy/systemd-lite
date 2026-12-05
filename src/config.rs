@@ -24,6 +24,10 @@ pub struct LoggingConfig {
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// Whether services inherit the manager's environment (`pass.environment`, default
+    /// true). systemd doesn't do this, but in a container the environment PID 1 gets from
+    /// the runtime (Kubernetes env:, docker run -e) is meant for the services.
+    pub pass_environment: bool,
     /// What happens when a unit fails for good and has no FailureAction= of its own
     /// (`failure.action`: "exit", the default, or "none").
     pub default_failure_action: crate::units::UnitAction,
@@ -82,6 +86,9 @@ fn load_toml(
         }
         if let Some(toml::Value::Boolean(val)) = map.get("log_to_stdout") {
             settings.insert("logging.to.stdout".to_owned(), SettingValue::Boolean(*val));
+        }
+        if let Some(toml::Value::Boolean(val)) = map.get("pass_environment") {
+            settings.insert("pass.environment".to_owned(), SettingValue::Boolean(*val));
         }
         if let Some(toml::Value::String(val)) = map.get("log_level") {
             settings.insert("log.level".to_owned(), SettingValue::Str(val.clone()));
@@ -269,6 +276,7 @@ pub fn load_config(config_path: &Option<PathBuf>) -> (LoggingConfig, Result<Conf
     .unwrap_or(std::time::Duration::from_secs(25));
 
     let config = Config {
+        pass_environment: get_bool("pass.environment").unwrap_or(true),
         default_failure_action,
         shutdown_timeout,
         unit_dirs: unit_dirs.unwrap_or_else(crate::units::default_unit_dirs),

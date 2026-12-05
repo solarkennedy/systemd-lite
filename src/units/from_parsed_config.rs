@@ -57,6 +57,7 @@ pub fn unit_from_parsed_service(conf: ParsedServiceConfig) -> Result<Unit, Strin
                 accept: conf.srvc.accept,
                 dbus_name: conf.srvc.dbus_name,
                 restart: conf.srvc.restart,
+                restart_sec: conf.srvc.restart_sec,
                 notifyaccess: conf.srvc.notifyaccess,
                 exec: conf.srvc.exec,
                 startpre: conf.srvc.startpre,
@@ -185,13 +186,25 @@ impl std::convert::TryFrom<ParsedExecSection> for ExecConfig {
             .map(|g| resolve_group(g))
             .collect::<Result<Vec<_>, _>>()?;
 
+        let user_name = match &parsed.user {
+            Some(_) => nix::unistd::User::from_uid(uid)
+                .ok()
+                .flatten()
+                .map(|u| u.name)
+                .or(parsed.user.clone()),
+            None => None,
+        };
         Ok(ExecConfig {
             user: uid,
             group: gid,
+            user_name,
             supplementary_groups: supp_gids,
             stderr_path: parsed.stderr_path,
             stdout_path: parsed.stdout_path,
             environment: parsed.environment,
+            environment_files: parsed.environment_files,
+            working_directory: parsed.working_directory,
+            directories: parsed.directories,
         })
     }
 }

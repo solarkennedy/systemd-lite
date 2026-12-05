@@ -184,6 +184,8 @@ impl Service {
                 &run_info.config.notification_sockets_dir,
             )
             .map_err(|e| ServiceErrorReason::PreparingFailed(e))?;
+            super::exec_env::create_exec_directories(&conf.exec_config)
+                .map_err(|e| ServiceErrorReason::PreparingFailed(e))?;
             self.run_prestart(conf, id.clone(), name, run_info.clone())
                 .map_err(|prestart_err| {
                     match self.run_poststop(conf, id.clone(), name, run_info.clone()) {
@@ -340,15 +342,35 @@ impl Service {
 
     fn run_cmd(
         &mut self,
+        conf: &ServiceConfig,
         cmdline: &Commandline,
         id: UnitId,
         name: &str,
         timeout: Option<std::time::Duration>,
         run_info: &RuntimeInfo,
     ) -> Result<(), RunCmdError> {
-        let mut cmd = Command::new(&cmdline.cmd);
-        for part in &cmdline.args {
-            cmd.arg(part);
+        let spawn_err = |e: String| RunCmdError::SpawnError(cmdline.to_string(), e);
+        let env = super::exec_env::service_environment(conf, self.pid).map_err(spawn_err)?;
+        let program = super::exec_env::resolve_command(&cmdline.cmd).map_err(spawn_err)?;
+        let mut cmd = Command::new(&program);
+        cmd.args(super::exec_env::expand_args(cmdline, &env));
+        cmd.env_clear().envs(env);
+        if let Some(dir) = super::exec_env::working_directory(&conf.exec_config).map_err(spawn_err)? {
+            cmd.current_dir(dir);
+        }
+        // '+' and '!' run with full privileges instead of User=/Group=
+        let privileged = cmdline.prefixes.iter().any(|p| {
+            matches!(
+                p,
+                CommandlinePrefix::Plus
+                    | CommandlinePrefix::Exclamation
+                    | CommandlinePrefix::DoubleExclamation
+            )
+        });
+        if nix::unistd::getuid().is_root() && !privileged {
+            use std::os::unix::process::CommandExt;
+            cmd.gid(conf.exec_config.group.as_raw());
+            cmd.uid(conf.exec_config.user.as_raw());
         }
         use std::os::unix::io::FromRawFd;
         let stdout = if let Some(stdio) = &self.stdout {
@@ -462,6 +484,7 @@ impl Service {
 
     fn run_all_cmds(
         &mut self,
+        conf: &ServiceConfig,
         cmds: &Vec<Commandline>,
         id: UnitId,
         name: &str,
@@ -469,7 +492,7 @@ impl Service {
         run_info: &RuntimeInfo,
     ) -> Result<(), RunCmdError> {
         for cmd in cmds {
-            self.run_cmd(cmd, id.clone(), name, timeout, run_info.clone())?;
+            self.run_cmd(conf, cmd, id.clone(), name, timeout, run_info.clone())?;
         }
         Ok(())
     }
@@ -486,7 +509,7 @@ impl Service {
         }
         let timeout = self.get_stop_timeout(conf);
         let cmds = conf.stop.clone();
-        self.run_all_cmds(&cmds, id, name, timeout, run_info.clone())
+        self.run_all_cmds(conf, &cmds, id, name, timeout, run_info.clone())
     }
     fn run_prestart(
         &mut self,
@@ -500,7 +523,7 @@ impl Service {
         }
         let timeout = self.get_start_timeout(conf);
         let cmds = conf.startpre.clone();
-        self.run_all_cmds(&cmds, id, name, timeout, run_info.clone())
+        self.run_all_cmds(conf, &cmds, id, name, timeout, run_info.clone())
     }
     fn run_poststart(
         &mut self,
@@ -514,7 +537,7 @@ impl Service {
         }
         let timeout = self.get_start_timeout(conf);
         let cmds = conf.startpost.clone();
-        self.run_all_cmds(&cmds, id, name, timeout, run_info.clone())
+        self.run_all_cmds(conf, &cmds, id, name, timeout, run_info.clone())
     }
     fn run_poststop(
         &mut self,
@@ -526,12 +549,13 @@ impl Service {
         trace!("Run poststop for {}", name);
         let timeout = self.get_stop_timeout(conf);
         let cmds = conf.stoppost.clone();
-        let res = self.run_all_cmds(&cmds, id, name, timeout, run_info.clone());
+        let res = self.run_all_cmds(conf, &cmds, id, name, timeout, run_info.clone());
 
         if conf.srcv_type != ServiceType::OneShot {
             // already happened when the oneshot process exited in the exit handler
             self.kill_all_remaining_processes(conf, name);
         }
+        super::exec_env::remove_runtime_directories(&conf.exec_config);
         self.pid = None;
         self.process_group = None;
         res

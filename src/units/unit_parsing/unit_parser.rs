@@ -223,6 +223,77 @@ pub fn parse_exec_section(
     let stderr = last_value(section.remove("STANDARDERROR"));
     let supplementary_groups = section.remove("SUPPLEMENTARYGROUPS");
     let environment = section.remove("ENVIRONMENT");
+    let environment_files = section.remove("ENVIRONMENTFILE");
+    let working_directory = last_value(section.remove("WORKINGDIRECTORY"));
+
+    let mode = |key: &str, section: &mut ParsedSection| -> Result<Option<u32>, ParsingErrorReason> {
+        match last_value(section.remove(key)) {
+            None => Ok(None),
+            Some(m) => u32::from_str_radix(&m, 8).map(Some).map_err(|_| {
+                ParsingErrorReason::UnknownSetting(key.to_owned(), m.clone())
+            }),
+        }
+    };
+    let directories = ExecDirectories {
+        runtime: split_list(section.remove("RUNTIMEDIRECTORY").unwrap_or_default()),
+        state: split_list(section.remove("STATEDIRECTORY").unwrap_or_default()),
+        cache: split_list(section.remove("CACHEDIRECTORY").unwrap_or_default()),
+        logs: split_list(section.remove("LOGSDIRECTORY").unwrap_or_default()),
+        configuration: split_list(section.remove("CONFIGURATIONDIRECTORY").unwrap_or_default()),
+        runtime_mode: mode("RUNTIMEDIRECTORYMODE", section)?,
+        state_mode: mode("STATEDIRECTORYMODE", section)?,
+        cache_mode: mode("CACHEDIRECTORYMODE", section)?,
+        logs_mode: mode("LOGSDIRECTORYMODE", section)?,
+        configuration_mode: mode("CONFIGURATIONDIRECTORYMODE", section)?,
+        preserve_runtime: last_value(section.remove("RUNTIMEDIRECTORYPRESERVE"))
+            .map(|v| string_to_bool(&v))
+            .unwrap_or(false),
+    };
+    for dir in directories
+        .runtime
+        .iter()
+        .chain(&directories.state)
+        .chain(&directories.cache)
+        .chain(&directories.logs)
+        .chain(&directories.configuration)
+    {
+        if dir.starts_with('/') || dir.split('/').any(|c| c == "..") {
+            return Err(ParsingErrorReason::UnknownSetting(
+                "RuntimeDirectory/StateDirectory/...".to_owned(),
+                dir.clone(),
+            ));
+        }
+    }
+
+    let environment_files = environment_files
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, v)| match v.strip_prefix('-') {
+            Some(p) => EnvironmentFile {
+                path: p.trim().into(),
+                optional: true,
+            },
+            None => EnvironmentFile {
+                path: v.into(),
+                optional: false,
+            },
+        })
+        .collect();
+
+    let working_directory = working_directory.map(|w| {
+        let (w, optional) = match w.strip_prefix('-') {
+            Some(rest) => (rest.to_owned(), true),
+            None => (w, false),
+        };
+        if w == "~" {
+            WorkingDirectory::Home
+        } else {
+            WorkingDirectory::Path {
+                path: w.into(),
+                optional,
+            }
+        }
+    });
 
     let stdout_path = match stdout {
         Some(p) => make_stdio_option(&p)?,
@@ -245,6 +316,9 @@ pub fn parse_exec_section(
         stdout_path,
         supplementary_groups: split_list(supplementary_groups.unwrap_or_default()),
         environment,
+        environment_files,
+        working_directory,
+        directories,
     })
 }
 

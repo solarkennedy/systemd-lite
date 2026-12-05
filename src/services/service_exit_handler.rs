@@ -10,17 +10,38 @@ pub fn service_exit_handler_new_thread(
     run_info: ArcMutRuntimeInfo,
 ) {
     std::thread::spawn(move || {
-        if let Err(e) = service_exit_handler(pid, code, &*run_info.read().unwrap()) {
-            error!("{}", e);
+        let restart = service_exit_handler(pid, code, &*run_info.read().unwrap());
+        match restart {
+            Err(e) => error!("{}", e),
+            Ok(None) => {}
+            // Wait RestartSec= without holding the lock, so shutdown isn't held up, then
+            // restart unless the unit was stopped in the meantime.
+            Ok(Some((id, delay))) => {
+                std::thread::sleep(delay);
+                let run_info = &*run_info.read().unwrap();
+                let still_wanted = run_info
+                    .unit_table
+                    .get(&id)
+                    .map(|u| u.common.status.read().unwrap().is_started())
+                    .unwrap_or(false);
+                if still_wanted {
+                    trace!("Restart service {} after it died", id.name);
+                    if let Err(e) = crate::units::reactivate_unit(id, run_info) {
+                        error!("{}", e);
+                    }
+                }
+            }
         }
     });
 }
 
+/// Handles the exit of a process. Returns the service to restart and after how long, if
+/// it should be restarted.
 pub fn service_exit_handler(
     pid: nix::unistd::Pid,
     code: ChildTermination,
     run_info: &RuntimeInfo,
-) -> Result<(), String> {
+) -> Result<Option<(UnitId, std::time::Duration)>, String> {
     trace!("Exit handler with pid: {}", pid);
 
     // Handle exiting of helper processes and oneshot processes
@@ -40,17 +61,17 @@ pub fn service_exit_handler(
                     );
                     // this will be collected by the thread that waits for the helper process to exit
                     pid_table_locked.insert(pid, PidEntry::HelperExited(code));
-                    return Ok(());
+                    return Ok(None);
                 }
                 PidEntry::HelperExited(_) => {
                     // TODO is this sensibel? How do we handle this?
                     error!("Pid exited that was already saved as exited");
-                    return Ok(());
+                    return Ok(None);
                 }
                 PidEntry::ServiceExited(_) => {
                     // TODO is this sensibel? How do we handle this?
                     error!("Pid exited that was already saved as exited");
-                    return Ok(());
+                    return Ok(None);
                 }
             },
             None => {
@@ -58,7 +79,7 @@ pub fn service_exit_handler(
                     "All processes spawned by systemd-lite have a pid entry. This did not: {}. Probably a rerooted orphan that got killed.",
                     pid
                 );
-                return Ok(());
+                return Ok(None);
             }
         }
     }
@@ -105,14 +126,14 @@ pub fn service_exit_handler(
                 mut_state
                     .srvc
                     .kill_all_remaining_processes(&srvc.conf, &unit.id.name);
-                return Ok(());
+                return Ok(None);
             }
         }
     }
 
     trace!("Check if we want to restart the unit");
     let name = &unit.id.name;
-    let restart_unit = {
+    let restart_after = {
         if let Specific::Service(srvc) = &unit.specific {
             trace!(
                 "Service with id: {:?}, name: {} pid: {} exited with: {:?}",
@@ -122,9 +143,13 @@ pub fn service_exit_handler(
                 code
             );
 
-            srvc.conf.restart.should_restart(&code)
+            if srvc.conf.restart.should_restart(&code) {
+                Some(srvc.conf.restart_sec)
+            } else {
+                None
+            }
         } else {
-            false
+            None
         }
     };
 
@@ -133,13 +158,13 @@ pub fn service_exit_handler(
         let status_locked = &*unit.common.status.read().unwrap();
         if !(status_locked.is_started() || *status_locked == UnitStatus::Starting) {
             trace!("Exit handler ignores exit of service {}. Its status is not 'Started'/'Starting', it is: {:?}", name, *status_locked);
-            return Ok(());
+            return Ok(None);
         }
     }
 
-    if restart_unit {
-        trace!("Restart service {} after it died", name);
-        crate::units::reactivate_unit(srvc_id, run_info).map_err(|e| format!("{}", e))?;
+    if let Some(delay) = restart_after {
+        trace!("Restart service {} in {:?}", name, delay);
+        return Ok(Some((srvc_id, delay)));
     } else {
         trace!(
             "Recursively killing all services requiring service {}",
@@ -161,8 +186,9 @@ pub fn service_exit_handler(
             };
             if !retry {
                 res.map_err(|e| format!("{}", e))?;
+                break;
             }
         }
     }
-    Ok(())
+    Ok(None)
 }

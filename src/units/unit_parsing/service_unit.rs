@@ -159,6 +159,7 @@ fn parse_service_section(
     let generaltimeout = last_value(section.remove("TIMEOUTSEC"));
 
     let restart = last_value(section.remove("RESTART"));
+    let restart_sec = last_value(section.remove("RESTARTSEC"));
     let sockets = section.remove("SOCKETS");
     let notify_access = last_value(section.remove("NOTIFYACCESS"));
     let srcv_type = last_value(section.remove("TYPE"));
@@ -246,6 +247,17 @@ fn parse_service_section(
         }
     };
     let accept = accept.map(|a| string_to_bool(&a)).unwrap_or(false);
+    // systemd's default is 100ms
+    let restart_sec = match restart_sec.map(|t| parse_timespan(&t)).transpose()? {
+        None => std::time::Duration::from_millis(100),
+        Some(Timeout::Duration(d)) => d,
+        Some(Timeout::Infinity) => {
+            return Err(ParsingErrorReason::UnknownSetting(
+                "RestartSec".to_owned(),
+                "infinity".to_owned(),
+            ))
+        }
+    };
 
     if let ServiceType::Dbus = srcv_type {
         if dbus_name.is_none() {
@@ -257,6 +269,7 @@ fn parse_service_section(
         srcv_type,
         notifyaccess,
         restart,
+        restart_sec,
         accept,
         dbus_name,
         exec,

@@ -178,6 +178,9 @@ impl ServiceState {
                 unit_id: id.clone(),
                 reason: UnitOperationErrorReason::ServiceStartError(e),
             });
+        // The service's stdout/stderr pipes may be new: make the output handlers pick them up
+        // (including whatever ExecStartPre= already wrote, even if the start failed).
+        run_info.notify_eventfds();
         match start_res {
             Ok(crate::services::StartResult::Started) => {
                 {
@@ -272,6 +275,9 @@ impl ServiceState {
                 unit_id: id.clone(),
                 reason: UnitOperationErrorReason::ServiceStartError(e),
             });
+        // The service's stdout/stderr pipes may be new: make the output handlers pick them up
+        // (including whatever ExecStartPre= already wrote, even if the start failed).
+        run_info.notify_eventfds();
         match start_res {
             Ok(crate::services::StartResult::Started) => {
                 {
@@ -850,10 +856,15 @@ pub struct SingleSocketConfig {
 pub struct ExecConfig {
     pub user: nix::unistd::Uid,
     pub group: nix::unistd::Gid,
+    /// Set when the unit has `User=`; services then get USER, LOGNAME, HOME and SHELL.
+    pub user_name: Option<String>,
     pub supplementary_groups: Vec<nix::unistd::Gid>,
     pub stdout_path: Option<StdIoOption>,
     pub stderr_path: Option<StdIoOption>,
     pub environment: Option<EnvVars>,
+    pub environment_files: Vec<EnvironmentFile>,
+    pub working_directory: Option<WorkingDirectory>,
+    pub directories: ExecDirectories,
 }
 
 #[cfg(target_os = "linux")]
@@ -870,6 +881,7 @@ pub struct PlatformSpecificServiceFields {}
 /// The immutable config of a service unit
 pub struct ServiceConfig {
     pub restart: ServiceRestart,
+    pub restart_sec: std::time::Duration,
     pub accept: bool,
     pub notifyaccess: NotifyKind,
     pub exec: Commandline,

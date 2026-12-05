@@ -232,6 +232,15 @@ fn same_unit_type(a: &str, b: &str) -> bool {
     }
 }
 
+/// The name a unit is loaded under: the real unit for an alias (`default.target` ->
+/// `multi-user.target`), otherwise `name` itself.
+pub fn canonical_unit_name(dirs: &[PathBuf], name: &str) -> String {
+    match UnitSearchPath::new(dirs).lookup(name) {
+        Lookup::Found { name, .. } | Lookup::Builtin { name } => name,
+        Lookup::Masked | Lookup::NotFound => name.to_owned(),
+    }
+}
+
 /// Read and parse one unit file. `name` is the unit's canonical name; it is also the file
 /// name of `path` unless the file was linked in under another name.
 pub fn parse_unit_file(path: &Path, name: &str) -> Result<Unit, String> {

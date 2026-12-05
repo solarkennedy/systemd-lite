@@ -62,6 +62,7 @@ pub struct ParsedSocketSection {
 }
 pub struct ParsedServiceSection {
     pub restart: ServiceRestart,
+    pub restart_sec: std::time::Duration,
     pub accept: bool,
     pub notifyaccess: NotifyKind,
     pub exec: Commandline,
@@ -93,6 +94,42 @@ pub struct ParsedExecSection {
     pub stderr_path: Option<StdIoOption>,
     pub supplementary_groups: Vec<String>,
     pub environment: Option<EnvVars>,
+    pub environment_files: Vec<EnvironmentFile>,
+    pub working_directory: Option<WorkingDirectory>,
+    pub directories: ExecDirectories,
+}
+
+/// `EnvironmentFile=`: read when the service starts. With a `-` prefix a missing file is
+/// not an error.
+#[derive(Clone, Eq, PartialEq, Debug)]
+pub struct EnvironmentFile {
+    pub path: PathBuf,
+    pub optional: bool,
+}
+
+/// `WorkingDirectory=`. `~` means the home directory of `User=`.
+#[derive(Clone, Eq, PartialEq, Debug)]
+pub enum WorkingDirectory {
+    Path { path: PathBuf, optional: bool },
+    Home,
+}
+
+/// `RuntimeDirectory=` and friends: directories created (and owned by `User=`/`Group=`)
+/// before the service starts, under /run, /var/lib, /var/cache, /var/log and /etc.
+#[derive(Clone, Eq, PartialEq, Debug, Default)]
+pub struct ExecDirectories {
+    pub runtime: Vec<String>,
+    pub state: Vec<String>,
+    pub cache: Vec<String>,
+    pub logs: Vec<String>,
+    pub configuration: Vec<String>,
+    pub runtime_mode: Option<u32>,
+    pub state_mode: Option<u32>,
+    pub cache_mode: Option<u32>,
+    pub logs_mode: Option<u32>,
+    pub configuration_mode: Option<u32>,
+    /// `RuntimeDirectoryPreserve=yes`: keep the runtime directories after the service stops.
+    pub preserve_runtime: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash, Debug)]

@@ -90,7 +90,12 @@ pub fn run_service_manager() {
     let target_id: units::UnitId = {
         let run_info: &runtime_info::RuntimeInfo = &*run_info.read().unwrap();
         use std::convert::TryInto;
-        run_info.config.target_unit.as_str().try_into().unwrap()
+        // default.target is usually an alias; the table holds the real unit
+        let name = units::canonical_unit_name(
+            &run_info.config.unit_dirs,
+            &run_info.config.target_unit,
+        );
+        name.as_str().try_into().unwrap()
     };
 
     // parallel startup of all services

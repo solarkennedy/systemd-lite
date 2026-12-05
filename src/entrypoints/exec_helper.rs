@@ -9,7 +9,9 @@ pub struct ExecHelperConfig {
     pub cmd: PathBuf,
     pub args: Vec<String>,
 
+    /// The complete environment; the helper's own is discarded.
     pub env: Vec<(String, String)>,
+    pub working_directory: Option<PathBuf>,
 
     pub group: libc::gid_t,
     pub supplementary_groups: Vec<libc::gid_t>,
@@ -76,9 +78,20 @@ pub fn run_exec_helper() {
 
     let (cmd, args) = prepare_exec_args(&config.cmd, &config.args);
 
-    // setup environment vars
+    // the service gets exactly the environment it was configured with
+    for (k, _) in std::env::vars_os() {
+        std::env::remove_var(k);
+    }
     for (k, v) in config.env.iter() {
         std::env::set_var(k, v);
+    }
+
+    // Without WorkingDirectory= the service runs where the manager runs (/ as PID 1).
+    if let Some(dir) = &config.working_directory {
+        if let Err(e) = std::env::set_current_dir(dir) {
+            eprintln!("[EXEC_HELPER {}] cannot chdir to {:?}: {}", config.name, dir, e);
+            std::process::exit(1);
+        }
     }
 
     std::env::set_var("LISTEN_PID", format!("{}", nix::unistd::getpid()));

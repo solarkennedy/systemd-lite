@@ -1,6 +1,4 @@
-use log::error;
-use log::trace;
-use which::which;
+use log::{error, trace};
 
 use super::fork_child;
 use crate::fd_store::FDStore;
@@ -17,33 +15,13 @@ fn start_service_with_filedescriptors(
     name: &str,
     fd_store: &FDStore,
 ) -> Result<(), RunCmdError> {
-    // check if executable even exists
-    let cmd = which(&conf.exec.cmd).map_err(|err| {
-        RunCmdError::SpawnError(
-            name.to_owned(),
-            format!("Could not resolve command to an exectuable file: {err:?}"),
-        )
-    })?;
-    if !cmd.exists() {
-        error!(
-            "The service {} specified an executable that does not exist: {:?}",
-            name, &conf.exec.cmd
-        );
-        return Err(RunCmdError::SpawnError(
-            conf.exec.cmd.clone(),
-            format!("Executable does not exist"),
-        ));
-    }
-    if !cmd.is_file() {
-        error!(
-            "The service {} specified an executable that is not a file: {:?}",
-            name, &cmd
-        );
-        return Err(RunCmdError::SpawnError(
-            conf.exec.cmd.clone(),
-            format!("Executable does not exist (is a directory)"),
-        ));
-    }
+    let cmd = super::exec_env::resolve_command(&conf.exec.cmd)
+        .map_err(|e| RunCmdError::SpawnError(name.to_owned(), e))?;
+    let mut env = super::exec_env::service_environment(conf, None)
+        .map_err(|e| RunCmdError::SpawnError(name.to_owned(), e))?;
+    let args = super::exec_env::expand_args(&conf.exec, &env);
+    let working_directory = super::exec_env::working_directory(&conf.exec_config)
+        .map_err(|e| RunCmdError::SpawnError(name.to_owned(), e))?;
 
     // 1. fork
     // 1. in fork use dup2 to map all relevant file desrciptors to 3..x
@@ -91,13 +69,17 @@ fn start_service_with_filedescriptors(
     // We transfer the config via a anonymous shared memory file
     let exec_helper_conf = crate::entrypoints::ExecHelperConfig {
         name: name.to_owned(),
-        cmd: cmd,
-        args: conf.exec.args.clone(),
-        env: vec![
-            ("LISTEN_FDS".to_owned(), format!("{}", names.len())),
-            ("LISTEN_FDNAMES".to_owned(), names.join(":")),
-            ("NOTIFY_SOCKET".to_owned(), notifications_path.clone()),
-        ],
+        cmd,
+        args,
+        env: {
+            env.extend([
+                ("LISTEN_FDS".to_owned(), format!("{}", names.len())),
+                ("LISTEN_FDNAMES".to_owned(), names.join(":")),
+                ("NOTIFY_SOCKET".to_owned(), notifications_path.clone()),
+            ]);
+            env
+        },
+        working_directory,
         group: conf.exec_config.group.as_raw(),
         supplementary_groups: conf
             .exec_config

@@ -15,6 +15,8 @@ use toml;
 
 #[derive(Debug)]
 pub struct LoggingConfig {
+    /// `log.level`: error, warn, info (default), debug or trace.
+    pub level: log::LevelFilter,
     pub log_to_stdout: bool,
     pub log_to_disk: bool,
     pub log_dir: PathBuf,
@@ -81,6 +83,21 @@ fn load_toml(
         if let Some(toml::Value::Boolean(val)) = map.get("log_to_stdout") {
             settings.insert("logging.to.stdout".to_owned(), SettingValue::Boolean(*val));
         }
+        if let Some(toml::Value::String(val)) = map.get("log_level") {
+            settings.insert("log.level".to_owned(), SettingValue::Str(val.clone()));
+        }
+        if let Some(toml::Value::String(val)) = map.get("failure_action") {
+            settings.insert("failure.action".to_owned(), SettingValue::Str(val.clone()));
+        }
+        match map.get("shutdown_timeout") {
+            Some(toml::Value::Integer(n)) => {
+                settings.insert("shutdown.timeout".to_owned(), SettingValue::Str(n.to_string()));
+            }
+            Some(toml::Value::Float(n)) => {
+                settings.insert("shutdown.timeout".to_owned(), SettingValue::Str(n.to_string()));
+            }
+            _ => {}
+        }
         if let Some(toml::Value::String(val)) = map.get("target_unit") {
             settings.insert("target.unit".to_owned(), SettingValue::Str(val.clone()));
         }
@@ -129,10 +146,10 @@ fn load_json(
             settings.insert("logging.dir".to_owned(), SettingValue::Str(val.clone()));
         }
         if let Some(serde_json::Value::Bool(val)) = map.get("log_to_disk") {
-            settings.insert("logging.to_disk".to_owned(), SettingValue::Boolean(*val));
+            settings.insert("logging.to.disk".to_owned(), SettingValue::Boolean(*val));
         }
         if let Some(serde_json::Value::Bool(val)) = map.get("log_to_stdout") {
-            settings.insert("logging.to_stdout".to_owned(), SettingValue::Boolean(*val));
+            settings.insert("logging.to.stdout".to_owned(), SettingValue::Boolean(*val));
         }
         if let Some(serde_json::Value::String(val)) = map.get("target_unit") {
             settings.insert("target.unit".to_owned(), SettingValue::Str(val.clone()));
@@ -193,14 +210,20 @@ pub fn load_config(config_path: &Option<PathBuf>) -> (LoggingConfig, Result<Conf
         _ => None,
     });
 
-    let log_to_stdout = settings.get("logging.to_stdout").map(|val| match val {
-        SettingValue::Boolean(b) => *b,
-        _ => false,
-    });
-    let log_to_disk = settings.get("logging.to_disk").map(|val| match val {
-        SettingValue::Boolean(b) => *b,
-        _ => false,
-    });
+    // from a file these are booleans, from the environment strings
+    let get_bool = |key: &str| {
+        settings.get(key).map(|val| match val {
+            SettingValue::Boolean(b) => *b,
+            SettingValue::Str(s) => matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"),
+            _ => false,
+        })
+    };
+    let log_to_stdout = get_bool("logging.to.stdout");
+    let log_to_disk = get_bool("logging.to.disk");
+    let level = match settings.get("log.level") {
+        Some(SettingValue::Str(s)) => s.parse::<log::LevelFilter>().unwrap_or(log::LevelFilter::Info),
+        _ => log::LevelFilter::Info,
+    };
 
     let notification_sockets_dir = settings.get("notifications.dir").and_then(|dir| match dir {
         SettingValue::Str(s) => Some(PathBuf::from(s)),
@@ -285,6 +308,7 @@ pub fn load_config(config_path: &Option<PathBuf>) -> (LoggingConfig, Result<Conf
 
     (
         LoggingConfig {
+            level,
             log_dir: log_dir
                 .unwrap_or_else(|| Some(PathBuf::from("./logs")))
                 .unwrap_or_else(|| PathBuf::from("./logs")),

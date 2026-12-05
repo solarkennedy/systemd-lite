@@ -3,4 +3,5 @@
 logs/*
 test_c_service/test_service
 .idea/
-oneshot_output
+oneshot_outputnotifications/
+sockets/

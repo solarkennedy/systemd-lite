@@ -39,9 +39,7 @@ fn prepare_exec_args(
 }
 
 pub fn run_exec_helper() {
-    println!("Exec helper trying to read config from stdin");
     let config: ExecHelperConfig = serde_json::from_reader(std::io::stdin()).unwrap();
-    println!("Apply config: {:?}", config);
 
     nix::unistd::close(libc::STDIN_FILENO).expect("I want to be able to close this fd!");
 
@@ -93,7 +91,10 @@ pub fn run_exec_helper() {
 
     std::env::set_var("LISTEN_PID", format!("{}", nix::unistd::getpid()));
 
-    eprintln!("EXECV: {:?} {:?}", &cmd, &args);
-
-    nix::unistd::execv(&cmd, &args).unwrap();
+    // Only errors are printed: this goes to the service's log, and the config holds the
+    // service's environment, which may contain secrets.
+    if let Err(e) = nix::unistd::execv(&cmd, &args) {
+        eprintln!("[EXEC_HELPER {}] cannot execute {:?}: {}", config.name, cmd, e);
+        std::process::exit(1);
+    }
 }

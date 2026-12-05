@@ -59,7 +59,7 @@ fn shutdown_unit(shutdown_id: &UnitId, run_info: &RuntimeInfo) {
                     .kill(&specific.conf, unit.id.clone(), &unit.id.name, run_info);
             match kill_res {
                 Ok(()) => {
-                    trace!("Killed service unit: {}", unit.id.name);
+                    info!("Stopped {}", unit.id.name);
                 }
                 Err(e) => error!("{}", e),
             }

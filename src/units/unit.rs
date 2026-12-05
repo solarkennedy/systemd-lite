@@ -184,6 +184,7 @@ fn report_start_outcome(
         Ok(crate::services::StartResult::Started) if conf.srcv_type == ServiceType::OneShot => {
             report(UnitEvent::Finished { id: id.clone() })
         }
+        Ok(crate::services::StartResult::Started) => info!("Started {}", id.name),
         Ok(_) => {}
     }
 }

@@ -86,7 +86,7 @@ pub fn load_all_units(
         }
         if !is_target {
             if let Some(why) = not_for_containers(&name) {
-                info!("Skipping {}: {}", name, why);
+                debug!("Skipping {}: {}", name, why);
                 continue;
             }
         }

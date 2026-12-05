@@ -145,5 +145,5 @@ sleep 3
 check "nginx serving on 80" in_ns curl -fsS -o /dev/null http://127.0.0.1/
 stop_container RTMIN+3
 check "SIGRTMIN+3 was received as such" grep -q 'Received SIGRTMIN+3' "$log"
-check "units were stopped, not just killed" grep -q 'Killed service unit: nginx.service' "$log"
+check "units were stopped, not just killed" grep -q 'Stopped nginx.service' "$log"
 exit $status

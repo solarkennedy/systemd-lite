@@ -184,8 +184,23 @@ pub fn parse_unit_section(
     actions.success_exit_status = parse_exit_status(section, "SUCCESSACTIONEXITSTATUS")?;
     apply_start_limit(section, &mut actions)?;
 
+    let condition_keys: Vec<String> = section
+        .keys()
+        .filter(|k| k.starts_with("CONDITION") || k.starts_with("ASSERT"))
+        .cloned()
+        .collect();
+    let mut conditions = Vec::new();
+    for key in condition_keys {
+        for (_, value) in section.remove(&key).unwrap_or_default() {
+            if let Some(c) = crate::units::conditions::parse_condition(&key, &value) {
+                conditions.push(c);
+            }
+        }
+    }
+
     Ok(ParsedUnitSection {
         actions,
+        conditions,
         description: description
             .and_then(|mut x| x.pop())
             .map(|(_, d)| d)

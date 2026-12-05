@@ -23,8 +23,10 @@ tested end to end (`tools/e2e-debian.sh`) on a stock Debian trixie image with ng
 - container lifecycle: SIGTERM stops units in reverse order within an overall deadline,
   leftovers are killed, exit status follows the failing or finishing unit
 - offline `systemctl enable/disable/mask/...`, identical to systemd's
+- Condition*=/Assert*= (all of systemd's checks; inside a container,
+  ConditionVirtualization= sees `container`), SIGRTMIN+n shutdown signals
 
-Not yet: drop-ins, templates, Conditions, RemainAfterExit=, KillMode=/KillSignal=, the
+Not yet: drop-ins, templates, RemainAfterExit=, KillMode=/KillSignal=, the
 live `systemctl` verbs, a readiness file, and the fd leak into services.
 
 ## Why Rust, and not systemd's own C parsers

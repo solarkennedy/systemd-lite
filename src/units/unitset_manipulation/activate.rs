@@ -105,7 +105,7 @@ pub fn unstarted_deps(id: &UnitId, run_info: &RuntimeInfo) -> Vec<UnitId> {
             let elem_unit = run_info.unit_table.get(elem).unwrap();
             let status_locked = elem_unit.common.status.read().unwrap();
             let ready = if required {
-                status_locked.is_started()
+                status_locked.satisfies_requirement()
             } else {
                 *status_locked != UnitStatus::NeverStarted
             };

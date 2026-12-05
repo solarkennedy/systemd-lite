@@ -20,6 +20,8 @@ pub enum StatusStarted {
 pub enum StatusStopped {
     StoppedFinal,
     StoppedUnexpected,
+    /// Not started because a Condition*= didn't hold. Not an error.
+    ConditionFailed,
 }
 
 impl UnitStatus {
@@ -29,6 +31,13 @@ impl UnitStatus {
             _ => false,
         }
     }
+    /// Whether a unit that Requires= (and is ordered after) this one may start: it was
+    /// started, or skipped because of its conditions, which isn't a failure.
+    pub fn satisfies_requirement(&self) -> bool {
+        self.is_started()
+            || matches!(self, UnitStatus::Stopped(StatusStopped::ConditionFailed, _))
+    }
+
     pub fn is_started(&self) -> bool {
         match self {
             UnitStatus::Started(_) => true,

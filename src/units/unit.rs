@@ -1,4 +1,4 @@
-use log::trace;
+use log::{error, info, trace};
 
 use crate::runtime_info::*;
 use crate::services::Service;
@@ -443,7 +443,7 @@ impl Unit {
             .fold(Vec::new(), |mut acc, (id, status_locked)| {
                 let required = self.common.dependencies.requires.contains(id);
                 let ready = if required {
-                    status_locked.is_started()
+                    status_locked.satisfies_requirement()
                 } else {
                     **status_locked != UnitStatus::NeverStarted
                 };
@@ -589,6 +589,34 @@ impl Unit {
                 unit_id: self.id.clone(),
             }
         })?;
+
+        // Conditions are checked when the unit would start, after its ordering dependencies.
+        match crate::units::conditions::evaluate(&self.common.unit.conditions) {
+            crate::units::conditions::Outcome::Met => {}
+            crate::units::conditions::Outcome::ConditionFailed(why) => {
+                info!("Skipping {}: {}", self.id.name, why);
+                let skipped = UnitStatus::Stopped(StatusStopped::ConditionFailed, vec![]);
+                *self.common.status.write().unwrap() = skipped.clone();
+                return Ok(skipped);
+            }
+            crate::units::conditions::Outcome::AssertFailed(why) => {
+                error!("{} failed: {}", self.id.name, why);
+                let reason = UnitOperationErrorReason::GenericStartError(why);
+                *self.common.status.write().unwrap() =
+                    UnitStatus::Stopped(StatusStopped::StoppedUnexpected, vec![reason.clone()]);
+                if let Specific::Service(_) = &self.specific {
+                    crate::services::lifecycle::report(crate::services::lifecycle::UnitEvent::StartFailed {
+                        id: self.id.clone(),
+                        termination: None,
+                    });
+                }
+                return Err(UnitOperationError {
+                    reason,
+                    unit_name: self.id.name.clone(),
+                    unit_id: self.id.clone(),
+                });
+            }
+        }
 
         match state {
             LockedState::Target(_state) => {
@@ -747,6 +775,7 @@ impl Unit {
 pub struct UnitConfig {
     pub description: String,
     pub actions: UnitActions,
+    pub conditions: Vec<crate::units::conditions::Condition>,
 
     /// This is needed for adding/removing units. All units in this set must be present
     /// or this unit is considered invalid os it has to be removed too / cannot be added.

@@ -167,9 +167,11 @@ fn send(child: &Child, rt_offset: i32) {
     assert_eq!(rc, 0);
 }
 
-fn running(pattern: &str) -> bool {
+/// Whether a process with exactly this command line runs (anchored, so it can't match a
+/// shell or test runner that merely mentions it).
+fn running(cmdline: &str) -> bool {
     Command::new("pgrep")
-        .args(["-f", pattern])
+        .args(["-f", &format!("^{}$", cmdline)])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
@@ -181,10 +183,10 @@ fn sigrtmin_plus_3_stops_units_and_exits() {
     let s = Scenario::new("rt3", &[("keep.service", "[Service]\nExecStart=/bin/sleep 6103\n")]);
     let mut child = s.start(&[]);
     std::thread::sleep(Duration::from_millis(500));
-    assert!(running("sleep 6103"), "{}", s.log());
+    assert!(running("/bin/sleep 6103"), "{}", s.log());
     send(&child, 3);
     assert_eq!(wait(&mut child, Duration::from_secs(10)), Some(0), "{}", s.log());
-    assert!(!running("sleep 6103"), "service still running after shutdown");
+    assert!(!running("/bin/sleep 6103"), "service still running after shutdown");
 }
 
 /// SIGRTMIN+13 (halt immediately): exit without stopping units.
@@ -197,5 +199,48 @@ fn sigrtmin_plus_13_exits_immediately() {
     assert_eq!(wait(&mut child, Duration::from_secs(5)), Some(0), "{}", s.log());
     assert!(s.log().contains("exiting immediately"), "{}", s.log());
     // not PID 1, so nothing killed the service; clean up after ourselves
-    let _ = Command::new("pkill").args(["-f", "sleep 6113"]).status();
+    let _ = Command::new("pkill").args(["-f", "^/bin/sleep 6113$"]).status();
+}
+
+/// A unit skipped by a condition isn't started, and doesn't hold up what requires it.
+#[test]
+fn condition_skips_unit_without_blocking_dependents() {
+    let s = Scenario::new(
+        "cond",
+        &[
+            (
+                "dep.service",
+                "[Unit]\nConditionPathExists=/no/such/path\n[Service]\nExecStart=/bin/sleep 6201\n",
+            ),
+            (
+                "app.service",
+                "[Unit]\nRequires=dep.service\nAfter=dep.service\n[Service]\nExecStart=/bin/sleep 6202\n",
+            ),
+        ],
+    );
+    let mut child = s.start(&[]);
+    std::thread::sleep(Duration::from_millis(700));
+    let log = s.log();
+    assert!(log.contains("Skipping dep.service: ConditionPathExists=/no/such/path not met"), "{}", log);
+    assert!(running("/bin/sleep 6202"), "app.service did not start\n{}", log);
+    assert!(!running("/bin/sleep 6201"), "dep.service ran despite its condition");
+    assert_eq!(stop(&mut child), Some(0), "{}", s.log());
+}
+
+/// A failed assertion is a failure: by default it ends the container.
+#[test]
+fn failed_assertion_fails_the_unit() {
+    let s = Scenario::new(
+        "assert",
+        &[
+            (
+                "bad.service",
+                "[Unit]\nAssertPathExists=/no/such/path\n[Service]\nExecStart=/bin/sleep 6211\n",
+            ),
+            ("keep.service", "[Service]\nExecStart=/bin/sleep 6212\n"),
+        ],
+    );
+    let mut child = s.start(&[]);
+    assert_eq!(wait(&mut child, Duration::from_secs(10)), Some(1), "{}", s.log());
+    assert!(!running("/bin/sleep 6211"));
 }

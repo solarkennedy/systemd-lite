@@ -1,5 +1,6 @@
 //! The different parts of unit handling: parsing and activating
 
+pub mod conditions;
 mod from_parsed_config;
 mod id;
 mod loading;

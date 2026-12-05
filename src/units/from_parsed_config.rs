@@ -250,6 +250,7 @@ fn make_common_from_parsed(
         unit: UnitConfig {
             description: unit.description,
             actions: unit.actions,
+            conditions: unit.conditions,
             refs_by_name,
         },
         dependencies: Dependencies {

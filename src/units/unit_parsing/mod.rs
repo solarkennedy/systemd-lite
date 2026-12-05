@@ -31,6 +31,7 @@ pub struct ParsedTargetConfig {
 pub struct ParsedUnitSection {
     pub description: String,
     pub actions: UnitActions,
+    pub conditions: Vec<crate::units::conditions::Condition>,
 
     pub wants: Vec<String>,
     pub requires: Vec<String>,

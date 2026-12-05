@@ -128,10 +128,11 @@ pub fn is_shutting_down() -> bool {
     SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Stop everything and exit with `code` (with `force`: exit right away). Ignored if a
-/// shutdown is already running, so the first reason wins.
+/// Stop everything and exit with `code` (with `force`: exit right away). An orderly
+/// request during a running shutdown is ignored, so the first reason wins; a forced one
+/// still cuts it short.
 pub fn request_exit(code: i32, force: bool, run_info: ArcMutRuntimeInfo) {
-    if is_shutting_down() {
+    if is_shutting_down() && !force {
         return;
     }
     EXIT_CODE.store(code, std::sync::atomic::Ordering::SeqCst);

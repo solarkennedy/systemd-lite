@@ -160,3 +160,42 @@ fn failure_action_none_keeps_running() {
     assert_eq!(wait(&mut child, Duration::from_secs(2)), None, "{}", s.log());
     assert_eq!(stop(&mut child), Some(0), "{}", s.log());
 }
+
+/// Send SIGRTMIN+offset, counted like systemd and kill(1) do (glibc's SIGRTMIN, 34).
+fn send(child: &Child, rt_offset: i32) {
+    let rc = unsafe { libc::kill(child.id() as i32, 34 + rt_offset) };
+    assert_eq!(rc, 0);
+}
+
+fn running(pattern: &str) -> bool {
+    Command::new("pgrep")
+        .args(["-f", pattern])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// systemd images use STOPSIGNAL SIGRTMIN+3 (halt): stop all units, then exit.
+#[test]
+fn sigrtmin_plus_3_stops_units_and_exits() {
+    let s = Scenario::new("rt3", &[("keep.service", "[Service]\nExecStart=/bin/sleep 6103\n")]);
+    let mut child = s.start(&[]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(running("sleep 6103"), "{}", s.log());
+    send(&child, 3);
+    assert_eq!(wait(&mut child, Duration::from_secs(10)), Some(0), "{}", s.log());
+    assert!(!running("sleep 6103"), "service still running after shutdown");
+}
+
+/// SIGRTMIN+13 (halt immediately): exit without stopping units.
+#[test]
+fn sigrtmin_plus_13_exits_immediately() {
+    let s = Scenario::new("rt13", &[("keep.service", "[Service]\nExecStart=/bin/sleep 6113\n")]);
+    let mut child = s.start(&[]);
+    std::thread::sleep(Duration::from_millis(500));
+    send(&child, 13);
+    assert_eq!(wait(&mut child, Duration::from_secs(5)), Some(0), "{}", s.log());
+    assert!(s.log().contains("exiting immediately"), "{}", s.log());
+    // not PID 1, so nothing killed the service; clean up after ourselves
+    let _ = Command::new("pkill").args(["-f", "sleep 6113"]).status();
+}

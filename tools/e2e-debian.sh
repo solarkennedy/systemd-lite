@@ -57,38 +57,69 @@ fi
 
 sudo install -D -m755 "$bin" "$root/usr/lib/systemd-lite/systemd-lite"
 
-echo "== starting systemd-lite as PID 1"
 log=$work/pid1.log
-sudo sh -c "unshare --pid --fork --mount --net --uts --kill-child sh -c '
-    ip link set lo up
-    mount --make-rprivate /
-    mount -t proc proc $root/proc
-    mount --rbind /dev $root/dev
-    mount -t tmpfs tmpfs $root/run
-    mount -t tmpfs tmpfs $root/tmp
-    hostname e2e
-    exec chroot $root /usr/lib/systemd-lite/systemd-lite' > $log 2>&1; echo container-exit=\$? >> $log" &
 
-pid1=""
-for _ in $(seq 50); do
-    pid1=$(pgrep -f '^/usr/lib/systemd-lite/systemd-lite$') && break
-    sleep 0.1
-done
-[ -n "$pid1" ] || { echo "PID 1 did not start; log:" >&2; tail -20 "$log" >&2; exit 1; }
-sleep "$wait_s"
+# Start systemd-lite as PID 1 in fresh namespaces; sets $pid1 (its pid on the host).
+start_container() {
+    sudo sh -c "unshare --pid --fork --mount --net --uts --kill-child sh -c '
+        ip link set lo up
+        mount --make-rprivate /
+        mount -t proc proc $root/proc
+        mount --rbind /dev $root/dev
+        mount -t tmpfs tmpfs $root/run
+        mount -t tmpfs tmpfs $root/tmp
+        hostname e2e
+        exec chroot $root /usr/lib/systemd-lite/systemd-lite' > $log 2>&1; echo container-exit=\$? >> $log" &
+    pid1=""
+    for _ in $(seq 50); do
+        pid1=$(pgrep -f '^/usr/lib/systemd-lite/systemd-lite$') && break
+        sleep 0.1
+    done
+    [ -n "$pid1" ] || { echo "PID 1 did not start; log:" >&2; tail -20 "$log" >&2; exit 1; }
+}
+
+# Send a signal to PID 1, wait for the container to exit, report time and exit code.
+stop_container() {
+    local signal=$1
+    local start
+    start=$(date +%s.%N)
+    sudo kill -s "$signal" "$pid1"
+    local waited=0
+    while sudo kill -0 "$pid1" 2>/dev/null && [ $waited -lt 600 ]; do
+        sleep 0.05
+        waited=$((waited + 1))
+    done
+    local took
+    took=$(echo "$(date +%s.%N) - $start" | bc)
+    if sudo kill -0 "$pid1" 2>/dev/null; then
+        echo "  FAIL  still running 30 s after $signal; killing it"
+        status=1
+        sudo kill -KILL "$pid1"
+        sleep 0.5
+        return
+    fi
+    sleep 0.2
+    echo "  shutdown took $(echo "$took" | cut -c1-5) s, $(tail -1 "$log")"
+    check "container exited 0 after $signal" grep -q '^container-exit=0$' "$log"
+}
 
 in_ns() { sudo nsenter --target "$pid1" --pid --mount --net --root --wd "$@"; }
-
-echo "== processes"
-in_ns ps -eo pid,ppid,user,args
-echo "== listening"
-in_ns ss -ltnH 2>/dev/null | awk '{print "  " $4}'
 
 status=0
 check() {
     local what=$1; shift
     if "$@" >/dev/null 2>&1; then echo "  ok    $what"; else echo "  FAIL  $what"; status=1; fi
 }
+
+echo "== starting systemd-lite as PID 1"
+start_container
+sleep "$wait_s"
+
+echo "== processes"
+in_ns ps -eo pid,ppid,user,args
+echo "== listening"
+in_ns ss -ltnH 2>/dev/null | awk '{print "  " $4}'
+
 echo "== checks"
 check "PID 1 is systemd-lite" in_ns sh -c '[ "$(cat /proc/1/comm)" = systemd-lite ]'
 check "cron running"          in_ns pgrep -x cron
@@ -103,14 +134,16 @@ check "sshd restarted after SIGKILL (Restart=on-failure)" \
     in_ns sh -c "p=\$(pgrep -x sshd) && [ \"\$p\" != '$old_sshd' ]"
 check "no zombies after the crash" in_ns sh -c '! ps -eo stat | grep -q "^Z"'
 
-echo "== SIGTERM to PID 1"
-start=$(date +%s.%N)
-sudo kill -TERM "$pid1"
-while sudo kill -0 "$pid1" 2>/dev/null; do sleep 0.05; done
-sleep 0.2
-echo "  shutdown took $(echo "$(date +%s.%N) - $start" | bc | cut -c1-5) s, $(tail -1 "$log")"
-grep -q '^container-exit=0$' "$log" || status=1
-
+echo "== SIGTERM to PID 1 (what Kubernetes sends)"
+stop_container TERM
 echo "== errors in log"
 grep -E '\]\[ERROR\]' "$log" | sed 's/^\[[^]]*\]\[[^]]*\]//' | cut -c1-200 | sort | uniq -c
+
+echo "== again, stopped with SIGRTMIN+3 (STOPSIGNAL of systemd images)"
+start_container
+sleep 3
+check "nginx serving on 80" in_ns curl -fsS -o /dev/null http://127.0.0.1/
+stop_container RTMIN+3
+check "SIGRTMIN+3 was received as such" grep -q 'Received SIGRTMIN+3' "$log"
+check "units were stopped, not just killed" grep -q 'Killed service unit: nginx.service' "$log"
 exit $status

@@ -60,12 +60,15 @@ pub fn run_service_manager() {
 
     let run_info = prepare_runtimeinfo(&conf, cli_args.dry_run);
 
-    let signals = match Signals::new(&[
+    let mut wanted = vec![
         signal_hook::consts::SIGCHLD,
         signal_hook::consts::SIGTERM,
         signal_hook::consts::SIGINT,
         signal_hook::consts::SIGQUIT,
-    ]) {
+    ];
+    wanted.extend(signal_handler::SHUTDOWN_RT_SIGNALS.iter().map(|n| signal_handler::SYSTEMD_SIGRTMIN + n));
+    wanted.extend(signal_handler::IMMEDIATE_RT_SIGNALS.iter().map(|n| signal_handler::SYSTEMD_SIGRTMIN + n));
+    let signals = match Signals::new(&wanted) {
         Ok(signals) => signals,
         Err(e) => {
             unrecoverable_error(format!("Couldnt setup listening to the signals: {}", e));

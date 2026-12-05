@@ -7,6 +7,18 @@ use log::info;
 use log::trace;
 use signal_hook::iterator::Signals;
 
+/// systemd's halt/poweroff/reboot/kexec requests (SIGRTMIN+3..6), e.g. from
+/// `docker stop` with systemd images' usual STOPSIGNAL SIGRTMIN+3. In a container they
+/// all mean: stop all units, then exit.
+pub const SHUTDOWN_RT_SIGNALS: [i32; 4] = [3, 4, 5, 6];
+/// The same, immediately (SIGRTMIN+13..16): exit without stopping units first.
+pub const IMMEDIATE_RT_SIGNALS: [i32; 4] = [13, 14, 15, 16];
+
+/// SIGRTMIN as systemd, Docker and kill(1) count it: glibc's 34. musl reserves one more
+/// real-time signal and reports 35, so SYSTEMD_SIGRTMIN in a static musl build would put
+/// "SIGRTMIN+3" on 38 instead of the 37 everyone else sends.
+pub const SYSTEMD_SIGRTMIN: i32 = 34;
+
 pub fn handle_signals(mut signals: Signals, run_info: ArcMutRuntimeInfo) {
     loop {
         // Pick up new signals
@@ -34,6 +46,14 @@ pub fn handle_signals(mut signals: Signals, run_info: ArcMutRuntimeInfo) {
                 | signal_hook::consts::SIGQUIT => {
                     info!("Received termination signal. systemd-lite checking out");
                     crate::shutdown::shutdown_sequence(run_info.clone());
+                }
+                rt if SHUTDOWN_RT_SIGNALS.contains(&(rt - SYSTEMD_SIGRTMIN)) => {
+                    info!("Received SIGRTMIN+{}: shutting down", rt - SYSTEMD_SIGRTMIN);
+                    crate::shutdown::shutdown_sequence(run_info.clone());
+                }
+                rt if IMMEDIATE_RT_SIGNALS.contains(&(rt - SYSTEMD_SIGRTMIN)) => {
+                    info!("Received SIGRTMIN+{}: exiting immediately", rt - SYSTEMD_SIGRTMIN);
+                    crate::shutdown::request_exit(0, true, run_info.clone());
                 }
 
                 _ => unreachable!(),

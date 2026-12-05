@@ -13,8 +13,6 @@ use crate::socket_activation;
 use crate::units;
 
 pub fn run_service_manager() {
-    pid1_specific_setup();
-
     let cli_args = CliArgs::try_parse().unwrap_or_else(|e| {
         unrecoverable_error(e.to_string());
         unreachable!();
@@ -101,66 +99,13 @@ pub fn run_service_manager() {
     handle.join().unwrap();
 }
 
-fn find_shell_path() -> Option<std::path::PathBuf> {
-    let possible_paths = vec![
-        std::path::PathBuf::from("/bin/sh"),
-        std::path::PathBuf::from("/sbin/sh"),
-        std::path::PathBuf::from("/usr/bin/sh"),
-    ];
 
-    // TODO make configurable
-    for p in possible_paths {
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    None
-}
-
+/// Log and exit non-zero. In a container that lets the runtime restart us (Kubernetes
+/// restarts the pod), which beats any attempt to recover in place.
 fn unrecoverable_error(error: String) {
-    if nix::unistd::getpid().as_raw() == 1 {
-        eprintln!("Unrecoverable error: {}", error);
-        if let Some(shell_path) = find_shell_path() {
-            match std::process::Command::new(shell_path).spawn() {
-                Ok(mut child) => match child.wait() {
-                    Ok(_) => {
-                        let dur = std::time::Duration::from_secs(10);
-                        eprintln!("Returned from shell. Will exit after sleeping: {:?}", dur);
-                        std::thread::sleep(dur);
-                        std::process::exit(1);
-                    }
-                    Err(e) => {
-                        let dur = std::time::Duration::from_secs(1_000_000);
-                        eprintln!(
-                            "Error while waiting on the shell: {}. Will sleep for {:?} and then exit",
-                            e, dur
-                        );
-                        std::thread::sleep(dur);
-                        std::process::exit(1);
-                    }
-                },
-                Err(e) => {
-                    let dur = std::time::Duration::from_secs(1_000_000);
-                    eprintln!(
-                        "Error while starting the shell: {}. Will sleep for {:?} and then exit",
-                        e, dur
-                    );
-                    std::thread::sleep(dur);
-                    std::process::exit(1);
-                }
-            }
-        } else {
-            let dur = std::time::Duration::from_secs(10);
-            eprintln!(
-                "Cannot find a shell for emergency. Will sleep for {:?} and then exit",
-                dur
-            );
-            std::thread::sleep(dur);
-            std::process::exit(1);
-        }
-    } else {
-        panic!("{}", error);
-    }
+    error!("Unrecoverable error: {}", error);
+    eprintln!("systemd-lite: unrecoverable error: {}", error);
+    std::process::exit(1);
 }
 
 fn move_to_new_session() -> bool {
@@ -177,30 +122,17 @@ fn move_to_new_session() -> bool {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn remount_root_rw() {
-    // TODO maybe need more flags
-    let flags = nix::mount::MsFlags::MS_REMOUNT;
-    let source: Option<&str> = None;
-    let fs_type: Option<&str> = None;
-    let data: Option<&str> = None;
-    nix::mount::mount(source, "/", fs_type, flags, data).unwrap();
-}
-
-#[cfg(target_os = "linux")]
-fn pid1_specific_setup() {
-    if nix::unistd::getpid().as_raw() == 0 {
-        remount_root_rw();
-    }
-}
-#[cfg(not(target_os = "linux"))]
-fn pid1_specific_setup() {}
 
 fn prepare_runtimeinfo(conf: &config::Config, dry_run: bool) -> runtime_info::ArcMutRuntimeInfo {
     // initial loading of the units and matching of the various before/after settings
     // also opening all fildescriptors in the socket files
-    let unit_table =
-        units::load_all_units(&conf.unit_dirs, &conf.target_unit).expect("loading unit files");
+    let unit_table = match units::load_all_units(&conf.unit_dirs, &conf.target_unit) {
+        Ok(table) => table,
+        Err(e) => {
+            unrecoverable_error(format!("Loading units for {}: {:?}", conf.target_unit, e));
+            unreachable!();
+        }
+    };
     trace!("Finished loading units");
     if let Err(e) = units::sanity_check_dependencies(&unit_table) {
         match e {

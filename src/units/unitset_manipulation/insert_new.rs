@@ -10,6 +10,7 @@ use std::path::PathBuf;
 pub fn load_new_unit(unit_dirs: &[PathBuf], find_name: &str) -> Result<units::Unit, String> {
     match units::UnitSearchPath::new(unit_dirs).lookup(find_name) {
         units::Lookup::Found { path, name } => units::parse_unit_file(&path, &name),
+        units::Lookup::Builtin { name } => units::parse_builtin_unit(&name),
         units::Lookup::Masked => Err(format!("Unit {} is masked", find_name)),
         units::Lookup::NotFound => Err(format!("Cannot find unit file for unit: {}", find_name)),
     }

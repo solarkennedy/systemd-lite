@@ -84,8 +84,15 @@ pub fn load_all_units(
             fail(format!("Unit type of {} is not supported", name))?;
             continue;
         }
+        if !is_target {
+            if let Some(why) = not_for_containers(&name) {
+                info!("Skipping {}: {}", name, why);
+                continue;
+            }
+        }
         let (path, canonical) = match search.lookup(&name) {
-            Lookup::Found { path, name } => (path, name),
+            Lookup::Found { path, name } => (Some(path), name),
+            Lookup::Builtin { name } => (None, name),
             Lookup::Masked => {
                 info!("Skipping {}: masked", name);
                 fail(format!("Unit {} is masked", name))?;
@@ -115,7 +122,11 @@ pub fn load_all_units(
             }
         }
 
-        let mut unit = match parse_unit_file(&path, &canonical) {
+        let parsed = match &path {
+            Some(path) => parse_unit_file(path, &canonical),
+            None => parse_builtin_unit(&canonical),
+        };
+        let mut unit = match parsed {
             Ok(unit) => unit,
             Err(e) => {
                 error!("Skipping {}: {}", canonical, e);
@@ -123,7 +134,10 @@ pub fn load_all_units(
                 continue;
             }
         };
-        trace!("Loaded {} from {:?}", canonical, path);
+        match &path {
+            Some(path) => trace!("Loaded {} from {:?}", canonical, path),
+            None => trace!("Loaded {} (built-in)", canonical),
+        }
 
         // [Install] is for `systemctl enable`, not a runtime dependency.
         unit.common.dependencies.wanted_by.clear();
@@ -166,6 +180,36 @@ pub fn load_all_units(
     cleanup_removed_ids(&mut unit_table, &removed_ids);
 
     Ok(unit_table)
+}
+
+/// Units that only make sense on a machine that systemd booted: systemd's own daemons
+/// (journald, udevd, logind, networkd, tmpfiles, ...) and console/boot plumbing. They
+/// show up when an image contains the systemd package, pulled in by its targets.
+/// Returns why the unit is skipped.
+pub fn not_for_containers(name: &str) -> Option<&'static str> {
+    const BOOT_PLUMBING: &[&str] = &[
+        "getty-static.service",
+        "console-getty.service",
+        "kmod-static-nodes.service",
+        "ldconfig.service",
+        "plymouth-start.service",
+        "plymouth-read-write.service",
+        "plymouth-quit.service",
+        "plymouth-quit-wait.service",
+    ];
+    if name.starts_with("systemd-") {
+        Some("part of systemd itself, not run in a container")
+    } else if name.starts_with("dbus-org.freedesktop.") {
+        Some("alias of a systemd service, not run in a container")
+    } else if BOOT_PLUMBING.contains(&name)
+        || name.starts_with("getty@")
+        || name.starts_with("serial-getty@")
+        || name.starts_with("container-getty@")
+    {
+        Some("console/boot service, not needed in a container")
+    } else {
+        None
+    }
 }
 
 fn add_dependency_dir_entries(unit: &mut Unit, wants: Vec<String>, requires: Vec<String>) {

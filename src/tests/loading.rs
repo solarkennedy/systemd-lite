@@ -264,5 +264,53 @@ fn loading_follows_wants_dirs_not_install_sections() {
 fn missing_target_is_an_error() {
     let tmp = TempDir::new("notarget");
     let dir = tmp.dir("units");
-    assert!(load_all_units(&[dir], "default.target").is_err());
+    assert!(load_all_units(&[dir], "no-such.target").is_err());
+}
+
+/// What a Debian image with nginx installed looks like: no systemd package, so no target
+/// files, just the service and the link deb-systemd-helper made from its [Install].
+#[test]
+fn image_without_systemd_uses_builtin_targets() {
+    let tmp = TempDir::new("builtin");
+    let etc = tmp.dir("etc");
+    let lib = tmp.dir("lib");
+    write(
+        &lib,
+        "nginx.service",
+        "[Unit]\nAfter=network-online.target remote-fs.target nss-lookup.target\n\
+         Wants=network-online.target\n\
+         [Service]\nType=forking\nExecStart=/usr/sbin/nginx\n\
+         [Install]\nWantedBy=multi-user.target\n",
+    );
+    write(&lib, "app.service", "[Service]\nExecStart=/usr/bin/app\n");
+    symlink(lib.join("app.service"), etc.join("multi-user.target.wants/app.service"));
+
+    let units = load_all_units(&[etc, lib], "default.target").unwrap();
+    let mut names: Vec<_> = units.keys().map(|id| id.name.clone()).collect();
+    names.sort();
+    assert!(names.contains(&"app.service".to_owned()), "{:?}", names);
+    assert!(names.contains(&"multi-user.target".to_owned()), "{:?}", names);
+    assert!(names.contains(&"basic.target".to_owned()), "{:?}", names);
+    assert!(names.contains(&"sysinit.target".to_owned()), "{:?}", names);
+    // nobody enabled nginx
+    assert!(!names.contains(&"nginx.service".to_owned()), "{:?}", names);
+}
+
+#[test]
+fn systemd_infrastructure_is_skipped() {
+    let tmp = TempDir::new("infra");
+    let dir = tmp.dir("units");
+    write(
+        &dir,
+        "sysinit.target",
+        "[Unit]\nWants=systemd-journald.service systemd-udevd.service app.service\n",
+    );
+    write(&dir, "systemd-journald.service", SIMPLE_SERVICE);
+    write(&dir, "systemd-udevd.service", SIMPLE_SERVICE);
+    write(&dir, "app.service", SIMPLE_SERVICE);
+
+    let units = load_all_units(&[dir], "sysinit.target").unwrap();
+    let mut names: Vec<_> = units.keys().map(|id| id.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, vec!["app.service", "sysinit.target"]);
 }

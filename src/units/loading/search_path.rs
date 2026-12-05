@@ -34,8 +34,81 @@ pub enum Lookup {
     /// `path` is the real file (symlinks resolved), `name` the unit's canonical name: the
     /// file name of `path`, unless that isn't a unit name of the same type.
     Found { path: PathBuf, name: String },
+    /// Not on disk, but one of systemd-lite's built-in units (see [`BUILTIN_UNITS`]).
+    Builtin { name: String },
     Masked,
     NotFound,
+}
+
+/// Standard targets, used when the image has no file for them. A container image usually
+/// doesn't contain the systemd package, so `multi-user.target` and friends don't exist,
+/// yet application packages still hook into them (`WantedBy=multi-user.target`,
+/// `After=network-online.target`). These keep systemd's structure and ordering between
+/// the targets but pull in nothing else: in a container, file systems are mounted and
+/// the network is up before we start.
+pub const BUILTIN_UNITS: &[(&str, &str)] = &[
+    (
+        "multi-user.target",
+        "[Unit]\nDescription=Multi-User System\nRequires=basic.target\nAfter=basic.target\n",
+    ),
+    (
+        "graphical.target",
+        "[Unit]\nDescription=Graphical Interface\nRequires=multi-user.target\nAfter=multi-user.target\n",
+    ),
+    (
+        "basic.target",
+        "[Unit]\nDescription=Basic System\nRequires=sysinit.target\n\
+         Wants=sockets.target timers.target paths.target slices.target\n\
+         After=sysinit.target sockets.target paths.target slices.target timers.target\n",
+    ),
+    (
+        "sysinit.target",
+        "[Unit]\nDescription=System Initialization\nWants=local-fs.target swap.target\n\
+         After=local-fs.target swap.target\n",
+    ),
+    ("sockets.target", "[Unit]\nDescription=Sockets\n"),
+    ("timers.target", "[Unit]\nDescription=Timers\n"),
+    ("paths.target", "[Unit]\nDescription=Path Units\n"),
+    ("slices.target", "[Unit]\nDescription=Slice Units\n"),
+    ("swap.target", "[Unit]\nDescription=Swaps\n"),
+    ("local-fs-pre.target", "[Unit]\nDescription=Preparation for Local File Systems\n"),
+    (
+        "local-fs.target",
+        "[Unit]\nDescription=Local File Systems\nAfter=local-fs-pre.target\n",
+    ),
+    ("remote-fs-pre.target", "[Unit]\nDescription=Preparation for Remote File Systems\n"),
+    (
+        "remote-fs.target",
+        "[Unit]\nDescription=Remote File Systems\nAfter=remote-fs-pre.target\n",
+    ),
+    ("network-pre.target", "[Unit]\nDescription=Preparation for Network\n"),
+    (
+        "network.target",
+        "[Unit]\nDescription=Network\nAfter=network-pre.target\n",
+    ),
+    (
+        "network-online.target",
+        "[Unit]\nDescription=Network is Online\nAfter=network.target\n",
+    ),
+    ("nss-lookup.target", "[Unit]\nDescription=Host and Network Name Lookups\n"),
+    ("nss-user-lookup.target", "[Unit]\nDescription=User and Group Name Lookups\n"),
+    ("time-set.target", "[Unit]\nDescription=System Time Set\n"),
+    (
+        "time-sync.target",
+        "[Unit]\nDescription=System Time Synchronized\nAfter=time-set.target\n",
+    ),
+    ("getty.target", "[Unit]\nDescription=Login Prompts\n"),
+    ("rpcbind.target", "[Unit]\nDescription=RPC Port Mapper\n"),
+];
+
+/// `default.target` falls back to `multi-user.target`, as on most systems.
+const BUILTIN_DEFAULT_TARGET: &str = "multi-user.target";
+
+pub fn builtin_unit(name: &str) -> Option<&'static str> {
+    BUILTIN_UNITS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, content)| *content)
 }
 
 pub struct UnitSearchPath {
@@ -98,6 +171,16 @@ impl UnitSearchPath {
                 name: canonical,
             };
         }
+        let name = if name == "default.target" {
+            BUILTIN_DEFAULT_TARGET
+        } else {
+            name
+        };
+        if builtin_unit(name).is_some() {
+            return Lookup::Builtin {
+                name: name.to_owned(),
+            };
+        }
         Lookup::NotFound
     }
 
@@ -152,10 +235,25 @@ fn same_unit_type(a: &str, b: &str) -> bool {
 /// Read and parse one unit file. `name` is the unit's canonical name; it is also the file
 /// name of `path` unless the file was linked in under another name.
 pub fn parse_unit_file(path: &Path, name: &str) -> Result<Unit, String> {
+    let content = std::fs::read_to_string(path).map_err(|e| {
+        format!(
+            "{}",
+            ParsingError::new(ParsingErrorReason::from(Box::new(e)), path.to_path_buf())
+        )
+    })?;
+    parse_unit_content(&content, path, name)
+}
+
+/// Load one of the [`BUILTIN_UNITS`].
+pub fn parse_builtin_unit(name: &str) -> Result<Unit, String> {
+    let content = builtin_unit(name).ok_or_else(|| format!("No built-in unit {}", name))?;
+    parse_unit_content(content, &Path::new("/builtin").join(name), name)
+}
+
+/// `path` is only used for messages and, with `name`, to tell the parsers the unit name.
+fn parse_unit_content(content: &str, path: &Path, name: &str) -> Result<Unit, String> {
     let fail = |e: ParsingErrorReason| format!("{}", ParsingError::new(e, path.to_path_buf()));
-    let content = std::fs::read_to_string(path)
-        .map_err(|e| fail(ParsingErrorReason::from(Box::new(e))))?;
-    let parsed = parse_file(&content).map_err(fail)?;
+    let parsed = parse_file(content).map_err(fail)?;
     // The parsers take the unit name from the path's file name.
     let named_path = path.with_file_name(name);
     let unit: Unit = if name.ends_with(".service") {

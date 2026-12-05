@@ -211,6 +211,8 @@ pub enum CommandlinePrefix {
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub struct Commandline {
     pub cmd: String,
+    /// argv[0] given with the `@` prefix; otherwise argv[0] is the full program path.
+    pub argv0: Option<String>,
     pub args: Vec<String>,
     pub prefixes: Vec<CommandlinePrefix>,
 }

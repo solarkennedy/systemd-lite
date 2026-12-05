@@ -13,6 +13,7 @@ fn env(pairs: &[(&str, &str)]) -> Env {
 fn cmd(args: &[&str], prefixes: Vec<CommandlinePrefix>) -> Commandline {
     Commandline {
         cmd: "/bin/true".into(),
+        argv0: None,
         args: args.iter().map(|s| s.to_string()).collect(),
         prefixes,
     }

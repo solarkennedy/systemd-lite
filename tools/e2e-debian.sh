@@ -1,0 +1,110 @@
+#!/bin/bash
+# End-to-end test: a real Debian image with systemd-lite as PID 1.
+#
+# Downloads debian:trixie-slim from Docker Hub (cached), installs a few packages whose
+# units cover different service styles, then runs systemd-lite as PID 1 in fresh
+# pid/mount/net/uts namespaces chrooted into the image - roughly what a container runtime
+# does. Checks which services came up, sends SIGTERM like the kubelet does, and reports
+# the shutdown time and exit code. Needs sudo, curl, python3 and util-linux.
+#
+# usage: tools/e2e-debian.sh [path/to/static/systemd-lite]
+#   E2E_DIR   work directory (default /tmp/sl-e2e); delete it to start from a fresh image
+#   E2E_WAIT  seconds to let services start (default 8)
+set -uo pipefail
+
+here=$(cd "$(dirname "$0")/.." && pwd)
+bin=$(realpath "${1:-$here/target/x86_64-unknown-linux-musl/release/systemd-lite}")
+work=${E2E_DIR:-/tmp/sl-e2e}
+wait_s=${E2E_WAIT:-8}
+root=$work/rootfs
+packages="nginx openssh-server cron curl procps iproute2"
+
+file "$bin" | grep -q 'static' || { echo "$bin is not a static binary (build with --target x86_64-unknown-linux-musl)" >&2; exit 2; }
+
+if [ ! -x "$root/usr/sbin/nginx" ]; then
+    echo "== preparing image in $work"
+    mkdir -p "$work/download"
+    (
+        cd "$work/download" || exit 1
+        tok=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/debian:pull" |
+            python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+        accept=(-H "Accept: application/vnd.oci.image.index.v1+json"
+                -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json"
+                -H "Accept: application/vnd.oci.image.manifest.v1+json"
+                -H "Accept: application/vnd.docker.distribution.manifest.v2+json")
+        curl -fsS -H "Authorization: Bearer $tok" "${accept[@]}" \
+            https://registry-1.docker.io/v2/library/debian/manifests/trixie-slim > index.json
+        digest=$(python3 -c 'import json;m=json.load(open("index.json"));print([x["digest"] for x in m["manifests"] if x["platform"]["architecture"]=="amd64" and x["platform"]["os"]=="linux"][0])')
+        curl -fsS -H "Authorization: Bearer $tok" "${accept[@]}" \
+            "https://registry-1.docker.io/v2/library/debian/manifests/$digest" > manifest.json
+        for layer in $(python3 -c 'import json;print(" ".join(l["digest"] for l in json.load(open("manifest.json"))["layers"]))'); do
+            out=layer-${layer#sha256:}.tar.gz
+            curl -fsSL -H "Authorization: Bearer $tok" -o "$out" \
+                "https://registry-1.docker.io/v2/library/debian/blobs/$layer"
+            [ "sha256:$(sha256sum "$out" | cut -c1-64)" = "$layer" ] || { echo "checksum mismatch: $layer" >&2; exit 1; }
+        done
+    ) || exit 1
+    sudo rm -rf "$root"
+    sudo mkdir -p "$root"
+    for layer in "$work"/download/layer-*.tar.gz; do sudo tar -xzf "$layer" -C "$root"; done
+    sudo cp /etc/resolv.conf "$root/etc/resolv.conf"
+    sudo unshare --mount --fork sh -c "
+        mount --rbind /dev '$root/dev' && mount -t proc proc '$root/proc' &&
+        chroot '$root' sh -c 'export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends $packages'" >/dev/null ||
+        { echo "package install failed" >&2; exit 1; }
+fi
+
+sudo install -D -m755 "$bin" "$root/usr/lib/systemd-lite/systemd-lite"
+
+echo "== starting systemd-lite as PID 1"
+log=$work/pid1.log
+sudo sh -c "unshare --pid --fork --mount --net --uts --kill-child sh -c '
+    ip link set lo up
+    mount --make-rprivate /
+    mount -t proc proc $root/proc
+    mount --rbind /dev $root/dev
+    mount -t tmpfs tmpfs $root/run
+    mount -t tmpfs tmpfs $root/tmp
+    hostname e2e
+    exec chroot $root /usr/lib/systemd-lite/systemd-lite' > $log 2>&1; echo container-exit=\$? >> $log" &
+
+pid1=""
+for _ in $(seq 50); do
+    pid1=$(pgrep -f '^/usr/lib/systemd-lite/systemd-lite$') && break
+    sleep 0.1
+done
+[ -n "$pid1" ] || { echo "PID 1 did not start; log:" >&2; tail -20 "$log" >&2; exit 1; }
+sleep "$wait_s"
+
+in_ns() { sudo nsenter --target "$pid1" --pid --mount --net --root --wd "$@"; }
+
+echo "== processes"
+in_ns ps -eo pid,ppid,user,args
+echo "== listening"
+in_ns ss -ltnH 2>/dev/null | awk '{print "  " $4}'
+
+status=0
+check() {
+    local what=$1; shift
+    if "$@" >/dev/null 2>&1; then echo "  ok    $what"; else echo "  FAIL  $what"; status=1; fi
+}
+echo "== checks"
+check "PID 1 is systemd-lite" in_ns sh -c '[ "$(cat /proc/1/comm)" = systemd-lite ]'
+check "cron running"          in_ns pgrep -x cron
+check "sshd running"          in_ns pgrep -x sshd
+check "sshd listening on 22"  in_ns sh -c 'ss -ltnH | grep -q ":22 "'
+check "nginx serving on 80"   in_ns curl -fsS -o /dev/null http://127.0.0.1/
+check "no zombies"            in_ns sh -c '! ps -eo stat | grep -q "^Z"'
+
+echo "== SIGTERM to PID 1"
+start=$(date +%s.%N)
+sudo kill -TERM "$pid1"
+while sudo kill -0 "$pid1" 2>/dev/null; do sleep 0.05; done
+sleep 0.2
+echo "  shutdown took $(echo "$(date +%s.%N) - $start" | bc | cut -c1-5) s, $(tail -1 "$log")"
+grep -q '^container-exit=0$' "$log" || status=1
+
+echo "== errors in log"
+grep -E '\]\[ERROR\]' "$log" | sed 's/^\[[^]]*\]\[[^]]*\]//' | cut -c1-200 | sort | uniq -c
+exit $status

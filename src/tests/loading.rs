@@ -121,8 +121,9 @@ WantedBy=multi-user.target
         srvc.conf.stoptimeout,
         Some(Timeout::Duration(Duration::from_secs(90)))
     );
-    // '@' drops the argv[0] word instead of passing it as an argument
+    // '@': the second word is argv[0], not an argument
     assert_eq!(srvc.conf.exec.cmd, "/bin/sleep");
+    assert_eq!(srvc.conf.exec.argv0.as_deref(), Some("sleep-argv0"));
     assert_eq!(srvc.conf.exec.args, vec!["10"]);
     assert!(srvc.conf.exec.prefixes.contains(&CommandlinePrefix::Minus));
     assert_eq!(srvc.conf.exec_config.stdout_path, None);

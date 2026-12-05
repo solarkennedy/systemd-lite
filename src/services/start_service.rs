@@ -69,6 +69,11 @@ fn start_service_with_filedescriptors(
     // We transfer the config via a anonymous shared memory file
     let exec_helper_conf = crate::entrypoints::ExecHelperConfig {
         name: name.to_owned(),
+        argv0: conf
+            .exec
+            .argv0
+            .clone()
+            .unwrap_or_else(|| cmd.to_string_lossy().into_owned()),
         cmd,
         args,
         env: {

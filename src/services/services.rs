@@ -154,6 +154,9 @@ impl std::fmt::Display for ServiceErrorReason {
     }
 }
 
+/// systemd's DefaultTimeoutStartSec= / DefaultTimeoutStopSec=
+const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+
 impl Service {
     pub fn start(
         &mut self,
@@ -302,41 +305,23 @@ impl Service {
             })
     }
 
+    /// TimeoutStartSec=, else TimeoutSec=, else systemd's default: 90s, or no limit for
+    /// Type=oneshot.
     pub fn get_start_timeout(&self, conf: &ServiceConfig) -> Option<std::time::Duration> {
-        if let Some(timeout) = &conf.starttimeout {
-            match timeout {
-                Timeout::Duration(dur) => Some(*dur),
-                Timeout::Infinity => None,
-            }
-        } else {
-            if let Some(timeout) = &conf.generaltimeout {
-                match timeout {
-                    Timeout::Duration(dur) => Some(*dur),
-                    Timeout::Infinity => None,
-                }
-            } else {
-                // TODO is 1 sec ok?
-                Some(std::time::Duration::from_millis(1000))
-            }
+        match conf.starttimeout.as_ref().or(conf.generaltimeout.as_ref()) {
+            Some(Timeout::Duration(dur)) => Some(*dur),
+            Some(Timeout::Infinity) => None,
+            None if conf.srcv_type == ServiceType::OneShot => None,
+            None => Some(DEFAULT_TIMEOUT),
         }
     }
 
+    /// TimeoutStopSec=, else TimeoutSec=, else systemd's default of 90s.
     fn get_stop_timeout(&self, conf: &ServiceConfig) -> Option<std::time::Duration> {
-        if let Some(timeout) = &conf.stoptimeout {
-            match timeout {
-                Timeout::Duration(dur) => Some(*dur),
-                Timeout::Infinity => None,
-            }
-        } else {
-            if let Some(timeout) = &conf.generaltimeout {
-                match timeout {
-                    Timeout::Duration(dur) => Some(*dur),
-                    Timeout::Infinity => None,
-                }
-            } else {
-                // TODO is 1 sec ok?
-                Some(std::time::Duration::from_millis(1000))
-            }
+        match conf.stoptimeout.as_ref().or(conf.generaltimeout.as_ref()) {
+            Some(Timeout::Duration(dur)) => Some(*dur),
+            Some(Timeout::Infinity) => None,
+            None => Some(DEFAULT_TIMEOUT),
         }
     }
 
@@ -353,6 +338,10 @@ impl Service {
         let env = super::exec_env::service_environment(conf, self.pid).map_err(spawn_err)?;
         let program = super::exec_env::resolve_command(&cmdline.cmd).map_err(spawn_err)?;
         let mut cmd = Command::new(&program);
+        if let Some(argv0) = &cmdline.argv0 {
+            use std::os::unix::process::CommandExt;
+            cmd.arg0(argv0);
+        }
         cmd.args(super::exec_env::expand_args(cmdline, &env));
         cmd.env_clear().envs(env);
         if let Some(dir) = super::exec_env::working_directory(&conf.exec_config).map_err(spawn_err)? {

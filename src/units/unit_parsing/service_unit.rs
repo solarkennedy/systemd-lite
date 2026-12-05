@@ -134,13 +134,15 @@ fn parse_cmdline(raw_line: &str) -> Result<Commandline, ParsingErrorReason> {
         // "- /usr/bin/foo": prefixes as a separate word
         cmd = split.remove(0);
     }
-    // '@': the second word is argv[0]. Passing a custom argv[0] is not supported yet, so drop it
-    // rather than handing it to the program as its first argument.
-    if prefixes.contains(&CommandlinePrefix::AtSign) && !split.is_empty() {
-        split.remove(0);
-    }
+    // '@': the second word is argv[0]
+    let argv0 = if prefixes.contains(&CommandlinePrefix::AtSign) && !split.is_empty() {
+        Some(split.remove(0))
+    } else {
+        None
+    };
     Ok(Commandline {
         cmd,
+        argv0,
         prefixes,
         args: split,
     })

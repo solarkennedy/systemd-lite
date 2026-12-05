@@ -86,6 +86,7 @@ fn test_service_parsing() {
         service.srvc.exec,
         crate::units::Commandline {
             cmd: "/path/to/startbin".into(),
+            argv0: None,
             args: vec!["arg1".into(), "arg2".into(), "arg3".into()],
             prefixes: vec![],
         }
@@ -94,6 +95,7 @@ fn test_service_parsing() {
         service.srvc.startpre,
         vec![crate::units::Commandline {
             cmd: "/path/to/startprebin".into(),
+            argv0: None,
             args: vec!["arg1".into(), "arg2".into(), "arg3".into()],
             prefixes: vec![
                 crate::units::CommandlinePrefix::Minus,
@@ -105,6 +107,7 @@ fn test_service_parsing() {
         service.srvc.startpost,
         vec![crate::units::Commandline {
             cmd: "/path/to/startpostbin".into(),
+            argv0: None,
             args: vec!["arg1".into(), "arg2".into(), "arg3".into()],
             prefixes: vec![],
         }]
@@ -113,6 +116,7 @@ fn test_service_parsing() {
         service.srvc.stop,
         vec![crate::units::Commandline {
             cmd: "/path/to/stopbin".into(),
+            argv0: None,
             args: vec!["arg1".into(), "arg2".into(), "arg3".into()],
             prefixes: vec![],
         }]

@@ -7,6 +7,7 @@ pub struct ExecHelperConfig {
     pub name: String,
 
     pub cmd: PathBuf,
+    pub argv0: String,
     pub args: Vec<String>,
 
     /// The complete environment; the helper's own is discarded.
@@ -22,17 +23,13 @@ pub struct ExecHelperConfig {
 
 fn prepare_exec_args(
     cmd_str: &Path,
+    argv0: &str,
     args_str: &[String],
 ) -> (std::ffi::CString, Vec<std::ffi::CString>) {
     let cmd = std::ffi::CString::new(cmd_str.to_string_lossy().as_bytes()).unwrap();
 
-    let exec_name = std::path::PathBuf::from(cmd_str);
-    let exec_name = exec_name.file_name().unwrap();
-    let exec_name: Vec<u8> = exec_name.to_str().unwrap().bytes().collect();
-    let exec_name = std::ffi::CString::new(exec_name).unwrap();
-
     let mut args = Vec::new();
-    args.push(exec_name);
+    args.push(std::ffi::CString::new(argv0).unwrap());
 
     for word in args_str {
         args.push(std::ffi::CString::new(word.as_str()).unwrap());
@@ -76,7 +73,7 @@ pub fn run_exec_helper() {
         }
     }
 
-    let (cmd, args) = prepare_exec_args(&config.cmd, &config.args);
+    let (cmd, args) = prepare_exec_args(&config.cmd, &config.argv0, &config.args);
 
     // the service gets exactly the environment it was configured with
     for (k, _) in std::env::vars_os() {

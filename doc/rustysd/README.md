@@ -1,6 +1,8 @@
-# systemd-lite
+# rustysd (archived README)
 
-A fork of [rustysd](https://github.com/KillingSpark/rustysd) by Moritz Borcherding, being reworked into a drop-in systemd replacement for containers under Kubernetes: it reads standard unit files, runs as any PID and needs no cgroups. See [DESIGN.md](DESIGN.md) for where it is headed. The text below is upstream's and still describes rustysd's behaviour.
+> This is rustysd's README as it was when systemd-lite was forked from it (with the
+> name replaced), kept for reference. It describes rustysd, not systemd-lite: see the
+> [README](../../README.md) and [DESIGN.md](../../DESIGN.md) at the top of the repository.
 
 systemd-lite is a service manager that tries to replicate systemd behaviour for a subset of the configuration possibilities. It focuses on the core functionality of a service manager, not requiring to be PID1 (aka init process).
 

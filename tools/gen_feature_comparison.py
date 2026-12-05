@@ -75,7 +75,7 @@ def main():
     parser.add_argument("--systemd-repo", default="../systemd")
     args = parser.parse_args()
 
-    out = codecs.open("feature-comparison.md", "w", "utf-8")
+    out = codecs.open("doc/rustysd/feature-comparison.md", "w", "utf-8")
 
     out.write(dedent("""
     # Feature comparison

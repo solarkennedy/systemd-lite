@@ -1,0 +1,264 @@
+# systemd-lite
+
+A small service manager for containers that runs ordinary systemd unit files. Install
+your packages as usual (nginx, sshd, cron, your own `.service` files), make
+systemd-lite the container's entrypoint, and it starts and supervises those services
+the way systemd would. It needs no cgroups, no D-Bus, no journal and no privileges
+beyond the container's own, and it starts, stops and exits the way a container
+should under Kubernetes.
+
+It is one static binary of about 1.6 MB.
+
+**Status:** early, but it works end to end. A stock Debian trixie image running nginx,
+openssh-server and cron, with systemd-lite as PID 1, starts all three, restarts sshd
+after a crash and shuts down cleanly on `SIGTERM` or `SIGRTMIN+3` (see
+[Tests](#tests)). Some unit settings are not implemented yet; see
+[Unit file support](#unit-file-support). The design and roadmap are in
+[DESIGN.md](DESIGN.md).
+
+systemd-lite is a fork of [rustysd](https://github.com/KillingSpark/rustysd) by Moritz
+Borcherding.
+
+## Building
+
+You need Rust 1.85 or newer. For a static binary that runs in any image:
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --locked --target x86_64-unknown-linux-musl \
+    --features linux_eventfd --bin systemd-lite
+# -> target/x86_64-unknown-linux-musl/release/systemd-lite
+```
+
+## Using it in an image
+
+The binary takes on a role depending on the name it is started under, so it is
+installed once and linked to the paths images and scripts already use:
+
+| Path | What it is |
+|---|---|
+| `/usr/lib/systemd-lite/systemd-lite` | the binary |
+| `/sbin/init` or `/usr/lib/systemd/systemd` | link: the service manager |
+| `/usr/bin/systemctl` | link: `systemctl` (only if the image has no real one) |
+
+For example:
+
+```Dockerfile
+FROM rust:1 AS build
+RUN rustup target add x86_64-unknown-linux-musl
+COPY . /src
+WORKDIR /src
+RUN cargo build --release --locked --target x86_64-unknown-linux-musl \
+        --features linux_eventfd --bin systemd-lite
+
+FROM debian:trixie-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends nginx openssh-server cron \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/target/x86_64-unknown-linux-musl/release/systemd-lite \
+     /usr/lib/systemd-lite/systemd-lite
+RUN ln -sf /usr/lib/systemd-lite/systemd-lite /sbin/init
+ENTRYPOINT ["/sbin/init"]
+```
+
+Packages enable their services when installed (Debian's `deb-systemd-helper` creates
+the `.wants/` links without systemd running), so there is usually nothing else to do.
+To enable or disable services yourself, use `systemctl enable/disable` in the
+Dockerfile; systemd-lite's `systemctl` does this offline too.
+
+The image does not need the systemd package. If it has one anyway (some packages
+pull it in), systemd-lite skips systemd's own services; see [Startup](#startup).
+
+### Kubernetes
+
+Nothing special is needed. Kubernetes stops a container with `SIGTERM`, waits
+`terminationGracePeriodSeconds` (30 by default), then sends `SIGKILL`. systemd-lite
+stops all units in reverse order on `SIGTERM` and gives itself 25 seconds for that,
+so it finishes and exits cleanly first. If you raise the shutdown timeout, raise the
+grace period with it.
+
+## How it behaves in a container
+
+### Startup
+
+- It starts `default.target` (configurable). Unit files are found like systemd finds
+  them: `/etc/systemd/system`, `/run/systemd/system`, `/usr/local/lib/systemd/system`,
+  `/usr/lib/systemd/system` and `/lib/systemd/system`, in that order. It honours
+  masks, aliases and the `.wants/`/`.requires/` links, and only starts what the target
+  pulls in.
+- Images without the systemd package have no `multi-user.target`, `network.target` and
+  so on, but packages still hook into them. systemd-lite has built-in versions of the
+  standard targets, used when there is no file for them; `default.target` falls back
+  to `multi-user.target`.
+- systemd's own units (`systemd-*`: journald, udevd, logind, networkd, ...) and
+  console/boot services (gettys, plymouth, ...) are skipped. They can't work in a
+  container, and they would otherwise be pulled in when an image contains the systemd
+  package.
+- A unit that is missing, masked, of an unsupported type or fails to parse is logged
+  and left out. Only the target itself has to load.
+
+### Logging
+
+There is no journal. systemd-lite logs to stdout, and each service's output goes to
+stdout/stderr prefixed with the unit name and state, so it ends up in the container
+log:
+
+```
+[2026-12-05][15:54:12][systemd_lite::units::unit][INFO] Started nginx.service
+[2026-12-05][15:54:12][systemd_lite::units::unit][INFO] Started myapp.service
+[myapp.service][Started(Running)] listening on :8080
+[myapp.service][Started(Running)][STDERR] warning: no config file, using defaults
+```
+
+`StandardOutput=`/`StandardError=` set to `journal`, `syslog`, `kmsg` or `tty` are
+treated as this default; `null`, `file:`, `append:` and `truncate:` work as in systemd.
+
+### Signals
+
+| Signal | Effect |
+|---|---|
+| `SIGTERM`, `SIGINT`, `SIGQUIT` | stop all units, then exit |
+| `SIGRTMIN+3` to `+6` (systemd's halt, poweroff, reboot, kexec) | stop all units, then exit |
+| `SIGRTMIN+13` to `+16` (the same, immediately) | exit at once |
+
+So both Kubernetes' `SIGTERM` and the `STOPSIGNAL SIGRTMIN+3` that systemd images
+usually set work. Stopping is bounded by the shutdown timeout (25 s by default). As
+PID 1, anything still running after the units are stopped is killed and reaped before
+exiting.
+
+### When it exits, and with what status
+
+A container has to end at some point, so systemd-lite decides when:
+
+| What happened | Exit status |
+|---|---|
+| Stopped by a signal | 0 |
+| A unit failed for good (see below) | the unit's `FailureActionExitStatus=`, else its process's exit status (128 + signal number if killed), else 1 |
+| A unit with `SuccessAction=exit` finished | its `SuccessActionExitStatus=`, else its exit status |
+| Startup finished and nothing is left running (e.g. the image only runs oneshot jobs) | 0 |
+| Configuration or target can't be loaded | 1 |
+
+"Failed for good" means the unit failed and won't be restarted: `Restart=` doesn't
+apply, or it was restarted more than `StartLimitBurst=` times (5) within
+`StartLimitIntervalSec=` (10 s). Unless the unit says otherwise with `FailureAction=`,
+this stops the container, so that Kubernetes restarts the pod instead of keeping a
+half-working one. Set `failure.action` to `none` to keep systemd's behaviour of
+carrying on without the failed unit.
+
+### Not PID 1
+
+systemd-lite can also run under another init (tini, a shell, a test harness). It then
+registers as a subreaper, so orphaned processes of its services are still reparented
+to it and reaped.
+
+## Configuration
+
+Settings come from environment variables, or from a config file: `--conf DIR` reads
+`DIR/systemd_lite_config.toml`; without `--conf`, `./config/systemd_lite_config.toml`
+is read if it exists. Environment variables win.
+
+| Environment variable | Config file key | Default | Meaning |
+|---|---|---|---|
+| `SYSTEMD_LITE_TARGET_UNIT` | `target_unit` | `default.target` | the unit to start |
+| `SYSTEMD_LITE_UNIT_DIRS` | `unit_dirs` (list) | systemd's search path | where to look for unit files (one directory in the variable) |
+| `SYSTEMD_LITE_FAILURE_ACTION` | `failure_action` | `exit` | what a unit failing for good does without its own `FailureAction=`: `exit` or `none` |
+| `SYSTEMD_LITE_SHUTDOWN_TIMEOUT` | `shutdown_timeout` | `25` | seconds allowed for stopping everything |
+| `SYSTEMD_LITE_LOG_LEVEL` | `log_level` | `info` | `error`, `warn`, `info`, `debug` or `trace` |
+| `SYSTEMD_LITE_NOTIFICATIONS_DIR` | `notifications_dir` | `/run/systemd-lite/notify` | where the `sd_notify` sockets go |
+
+`systemd-lite --dry-run` loads the units, prints which ones would be started and
+exits, which is handy for checking an image.
+
+## systemctl
+
+Started as `systemctl` (via a link), the binary implements the commands that only
+manage symlinks, so they work while building an image, with no manager running:
+`enable`, `disable`, `reenable`, `mask`, `unmask`, `is-enabled`, `get-default` and
+`set-default`, with `--root=`, `--force` and `--quiet`. For enabling, disabling and
+masking services with `WantedBy=`, `RequiredBy=` and `Alias=`, and for the default
+target, their output, exit statuses and the links they create match systemd 255's;
+`tools/compare-systemctl.sh` checks this against the host's systemctl. Template units
+can't be enabled yet. Without a symlink, use
+`systemd-lite systemctl ...`.
+
+Commands that talk to a running manager (`start`, `stop`, `status`, ...) are not
+implemented yet. Without a manager they fail the way systemd's systemctl does.
+
+## Unit file support
+
+The parser follows systemd.syntax(7). Settings it doesn't know are logged as a
+warning and ignored, so real distribution unit files load.
+
+**Supported**
+
+- Unit types: `.service`, `.socket`, `.target`. Dependencies on other types (`.mount`,
+  `.timer`, `.slice`, ...) are ignored.
+- `[Unit]`: `Description=`, `Wants=`, `Requires=`, `After=`, `Before=`, all
+  `Condition*=`/`Assert*=` checks, `FailureAction=`, `SuccessAction=`,
+  `FailureActionExitStatus=`, `SuccessActionExitStatus=`, `StartLimitIntervalSec=`,
+  `StartLimitBurst=`
+- `[Service]`: `Type=` simple, exec, notify, forking (with `PIDFile=`) and oneshot;
+  `ExecStart=` with `$VAR`/`${VAR}` expansion and the `-`, `@` and `:` prefixes;
+  `ExecStartPre=`, `ExecStartPost=`, `ExecStop=`, `ExecStopPost=`, where `+` and `!`
+  (run with full privileges) work as well;
+  `Restart=` (all policies), `RestartSec=`, `TimeoutStartSec=`, `TimeoutStopSec=`,
+  `TimeoutSec=`, `NotifyAccess=`, `Sockets=`
+- Process settings: `User=`, `Group=`, `SupplementaryGroups=`, `Environment=`,
+  `EnvironmentFile=`, `WorkingDirectory=`, `StandardOutput=`, `StandardError=`,
+  `RuntimeDirectory=`, `StateDirectory=`, `CacheDirectory=`, `LogsDirectory=`,
+  `ConfigurationDirectory=` (and their `*Mode=`), `RuntimeDirectoryPreserve=`
+- `[Socket]`: `ListenStream=`, `ListenDatagram=`, `ListenSequentialPacket=`,
+  `ListenFIFO=`, `FileDescriptorName=`, `Service=`
+- `sd_notify`: `READY=1` and `STATUS=` (other messages are logged and ignored)
+
+**Ignored with a warning**
+
+Settings that need cgroups, namespaces or privileges a container doesn't have:
+`MemoryMax=`, `CPUQuota=`, `ProtectSystem=`, `PrivateTmp=`, `NoNewPrivileges=`,
+`CapabilityBoundingSet=`, `SystemCallFilter=` and similar.
+
+**Not implemented yet**
+
+- Drop-in files (`foo.service.d/*.conf`) and template units (`foo@.service`)
+- `BindsTo=`, `PartOf=`, `Requisite=`, `Conflicts=`, `OnFailure=` and the implicit
+  default dependencies
+- `RemainAfterExit=`, `KillMode=`, `KillSignal=` (stopping sends `SIGKILL` after
+  `ExecStop=`), `ExecReload=`, `UMask=`
+- `.timer` and `.path` units, `Type=dbus` (needs the `dbus_support` build feature)
+- The live `systemctl` commands, and a readiness file for Kubernetes probes
+- `+`/`!` on `ExecStart=` (accepted, but the main process still runs as `User=`)
+- `sd_notify` messages other than `READY=1` and `STATUS=` (`MAINPID=`, `RELOADING=1`,
+  `WATCHDOG=1`, ...)
+
+## Deliberate differences from systemd
+
+- **`SIGTERM` stops everything.** systemd as PID 1 re-executes itself on `SIGTERM`,
+  which is why systemd images need `STOPSIGNAL SIGRTMIN+3`. Kubernetes always sends
+  `SIGTERM`, so systemd-lite treats it as shutdown.
+- **A unit failing for good stops the container** by default (see above).
+- **No cgroups.** Each service runs in its own session and process group, and that is
+  how its processes are found and killed. A daemon that calls `setsid()` again escapes
+  this; for `Type=forking` services the daemon's own process group is used instead.
+- **`Requires=`** also stops the requiring units when a required service exits for
+  good, which systemd only does for `BindsTo=`.
+
+## Tests
+
+```sh
+cargo test --features linux_eventfd   # unit tests and tests/lifecycle.rs
+tools/compare-systemctl.sh            # systemctl vs. the host's systemd (Debian/Ubuntu)
+tools/e2e-debian.sh                   # a Debian image with systemd-lite as PID 1 (needs sudo)
+```
+
+`tests/lifecycle.rs` runs the binary against small unit sets and checks how it ends:
+start limits, `FailureAction=`/`SuccessAction=` exit statuses, conditions, signals.
+`tools/e2e-debian.sh` downloads `debian:trixie-slim`, installs nginx, openssh-server
+and cron, runs systemd-lite as PID 1 in fresh PID, mount, network and UTS namespaces
+(roughly what a container runtime does), checks the services, kills sshd to test the
+restart, and stops the container with `SIGTERM` and then `SIGRTMIN+3`.
+
+## License and credits
+
+MIT, see [LICENSE](LICENSE). systemd-lite started as a fork of
+[rustysd](https://github.com/KillingSpark/rustysd) by Moritz Borcherding; its original
+README and feature comparison are in [doc/rustysd/](doc/rustysd/).

@@ -22,6 +22,12 @@ pub struct LoggingConfig {
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// What happens when a unit fails for good and has no FailureAction= of its own
+    /// (`failure.action`: "exit", the default, or "none").
+    pub default_failure_action: crate::units::UnitAction,
+    /// Overall limit for stopping everything on SIGTERM (`shutdown.timeout`, seconds).
+    /// Kubernetes sends SIGKILL after terminationGracePeriodSeconds (30 by default).
+    pub shutdown_timeout: std::time::Duration,
     pub unit_dirs: Vec<PathBuf>,
     pub target_unit: String,
     pub notification_sockets_dir: PathBuf,
@@ -228,7 +234,20 @@ pub fn load_config(config_path: &Option<PathBuf>) -> (LoggingConfig, Result<Conf
         _ => Vec::new(),
     });
 
+    let default_failure_action = match settings.get("failure.action") {
+        Some(SettingValue::Str(s)) if s == "none" => crate::units::UnitAction::None,
+        _ => crate::units::UnitAction::Exit,
+    };
+    let shutdown_timeout = match settings.get("shutdown.timeout") {
+        Some(SettingValue::Str(s)) => s.parse::<f64>().ok(),
+        _ => None,
+    }
+    .map(std::time::Duration::from_secs_f64)
+    .unwrap_or(std::time::Duration::from_secs(25));
+
     let config = Config {
+        default_failure_action,
+        shutdown_timeout,
         unit_dirs: unit_dirs.unwrap_or_else(crate::units::default_unit_dirs),
         target_unit: target_unit.unwrap_or("default.target".to_owned()),
 

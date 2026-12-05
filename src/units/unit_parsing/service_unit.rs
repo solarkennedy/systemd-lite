@@ -9,9 +9,18 @@ pub fn parse_service(
     let mut install_config = None;
     let mut unit_config = None;
 
+    let mut legacy_limits: Option<ParsedSection> = None;
     for (name, mut section) in parsed_file {
         match name.as_str() {
             "[Service]" => {
+                // older spelling of the start limit, applied to [Unit] below
+                let mut limits = ParsedSection::new();
+                for key in ["STARTLIMITINTERVAL", "STARTLIMITINTERVALSEC", "STARTLIMITBURST"] {
+                    if let Some(v) = section.remove(key) {
+                        limits.insert(key.to_owned(), v);
+                    }
+                }
+                legacy_limits = Some(limits);
                 service_config = Some(parse_service_section(&mut section)?);
             }
             "[Unit]" => {
@@ -27,6 +36,12 @@ pub fn parse_service(
         }
         warn_unused(&section, &name, path);
     }
+
+    let mut unit_config: ParsedUnitSection = unit_config.unwrap_or_default();
+    if let Some(mut limits) = legacy_limits {
+        apply_start_limit(&mut limits, &mut unit_config.actions)?;
+    }
+    let unit_config = Some(unit_config);
 
     let service_config = if let Some(service_config) = service_config {
         service_config

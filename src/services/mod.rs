@@ -4,6 +4,7 @@
 //! 3. duping of filedescriptors
 //! 4. signaling processgroup on kill
 pub mod exec_env;
+pub mod lifecycle;
 mod fork_child;
 pub mod fork_os_specific;
 mod fork_parent;

@@ -173,7 +173,19 @@ pub fn parse_unit_section(
     let before = section.remove("BEFORE");
     let description = section.remove("DESCRIPTION");
 
+    let mut actions = UnitActions::default();
+    if let Some(a) = last_value(section.remove("FAILUREACTION")) {
+        actions.failure_action = Some(parse_unit_action("FailureAction", &a)?);
+    }
+    if let Some(a) = last_value(section.remove("SUCCESSACTION")) {
+        actions.success_action = parse_unit_action("SuccessAction", &a)?;
+    }
+    actions.failure_exit_status = parse_exit_status(section, "FAILUREACTIONEXITSTATUS")?;
+    actions.success_exit_status = parse_exit_status(section, "SUCCESSACTIONEXITSTATUS")?;
+    apply_start_limit(section, &mut actions)?;
+
     Ok(ParsedUnitSection {
+        actions,
         description: description
             .and_then(|mut x| x.pop())
             .map(|(_, d)| d)
@@ -183,6 +195,54 @@ pub fn parse_unit_section(
         after: split_list(after.unwrap_or_default()),
         before: split_list(before.unwrap_or_default()),
     })
+}
+
+fn parse_unit_action(key: &str, value: &str) -> Result<UnitAction, ParsingErrorReason> {
+    Ok(match value {
+        "none" => UnitAction::None,
+        "exit" | "poweroff" | "reboot" | "halt" | "kexec" | "soft-reboot" => UnitAction::Exit,
+        "exit-force" | "poweroff-force" | "reboot-force" | "halt-force" | "kexec-force"
+        | "soft-reboot-force" | "poweroff-immediate" | "reboot-immediate"
+        | "halt-immediate" => UnitAction::ExitForce,
+        other => {
+            return Err(ParsingErrorReason::UnknownSetting(
+                key.to_owned(),
+                other.to_owned(),
+            ))
+        }
+    })
+}
+
+fn parse_exit_status(section: &mut ParsedSection, key: &str) -> Result<Option<u8>, ParsingErrorReason> {
+    match last_value(section.remove(key)) {
+        None => Ok(None),
+        Some(v) => v
+            .parse::<u8>()
+            .map(Some)
+            .map_err(|_| ParsingErrorReason::UnknownSetting(key.to_owned(), v)),
+    }
+}
+
+/// StartLimitIntervalSec=/StartLimitBurst= (in [Unit]; older units put StartLimitInterval=
+/// and StartLimitBurst= in [Service], which is also accepted).
+pub fn apply_start_limit(
+    section: &mut ParsedSection,
+    actions: &mut UnitActions,
+) -> Result<(), ParsingErrorReason> {
+    let interval = last_value(section.remove("STARTLIMITINTERVALSEC"))
+        .or(last_value(section.remove("STARTLIMITINTERVAL")));
+    if let Some(i) = interval {
+        actions.start_limit_interval = match super::parse_timespan(&i)? {
+            Timeout::Duration(d) => d,
+            Timeout::Infinity => std::time::Duration::ZERO,
+        };
+    }
+    if let Some(b) = last_value(section.remove("STARTLIMITBURST")) {
+        actions.start_limit_burst = b
+            .parse()
+            .map_err(|_| ParsingErrorReason::UnknownSetting("StartLimitBurst".into(), b))?;
+    }
+    Ok(())
 }
 
 /// `StandardOutput=` / `StandardError=`. `None` means "inherit", i.e. the output goes to

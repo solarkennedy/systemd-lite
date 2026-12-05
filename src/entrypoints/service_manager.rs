@@ -84,6 +84,7 @@ pub fn run_service_manager() {
     start_stderr_handler_thread(run_info.clone());
 
     socket_activation::start_socketactivation_thread(run_info.clone());
+    crate::services::lifecycle::start_lifecycle_thread(run_info.clone());
 
     trace!("Started all helper threads. Start activating units");
 
@@ -100,6 +101,7 @@ pub fn run_service_manager() {
 
     // parallel startup of all services
     units::activate_needed_units(target_id, run_info.clone());
+    crate::services::lifecycle::boot_done(run_info.clone());
 
     handle.join().unwrap();
 }

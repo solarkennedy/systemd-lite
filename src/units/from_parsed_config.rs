@@ -249,6 +249,7 @@ fn make_common_from_parsed(
         status: RwLock::new(UnitStatus::NeverStarted),
         unit: UnitConfig {
             description: unit.description,
+            actions: unit.actions,
             refs_by_name,
         },
         dependencies: Dependencies {

@@ -8,6 +8,8 @@ fn test_service_state_transitions() {
         config: crate::config::Config {
             notification_sockets_dir: "./notifications".into(),
             target_unit: "".into(),
+            default_failure_action: crate::units::UnitAction::Exit,
+            shutdown_timeout: std::time::Duration::from_secs(25),
             unit_dirs: vec![],
             self_path: std::path::PathBuf::from("./target/debug/systemd-lite"),
         },

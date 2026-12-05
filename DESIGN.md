@@ -10,7 +10,22 @@ Unlike systemd, it:
 - needs **no cgroups**, no D-Bus, no journald and no privileges beyond the container's
 - treats the container's lifetime as the thing it manages. It doesn't manage a machine.
 
-Status: forked from [rustysd](https://github.com/KillingSpark/rustysd), which already supervises services, orders them, does socket activation and sd_notify, and runs as PID 1 or not. This document is the target; the work is closing the gap between rustysd and it.
+Status: forked from [rustysd](https://github.com/KillingSpark/rustysd). Working, and
+tested end to end (`tools/e2e-debian.sh`) on a stock Debian trixie image with nginx
+(Type=forking), openssh-server (Type=notify) and cron, with systemd-lite as PID 1:
+
+- unit loading along systemd's search path, masks, aliases, `.wants/`/`.requires/`,
+  built-in standard targets for images without systemd, systemd's own units skipped
+- exec environment: Environment=/EnvironmentFile=, `$VAR` expansion, User=/Group=,
+  WorkingDirectory=, RuntimeDirectory= & co, PATH lookup, argv[0]
+- Type=simple/exec/notify/forking/oneshot, Restart= (all policies), RestartSec=,
+  start limits, FailureAction=/SuccessAction= with exit statuses
+- container lifecycle: SIGTERM stops units in reverse order within an overall deadline,
+  leftovers are killed, exit status follows the failing or finishing unit
+- offline `systemctl enable/disable/mask/...`, identical to systemd's
+
+Not yet: drop-ins, templates, Conditions, RemainAfterExit=, KillMode=/KillSignal=, the
+live `systemctl` verbs, a readiness file, and the fd leak into services.
 
 ## Why Rust, and not systemd's own C parsers
 

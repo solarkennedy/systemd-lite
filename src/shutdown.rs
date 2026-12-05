@@ -121,6 +121,49 @@ fn shutdown_unit(shutdown_id: &UnitId, run_info: &RuntimeInfo) {
 }
 
 static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What the manager exits with; set by request_exit (FailureAction=, SuccessAction=, ...).
+static EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+pub fn is_shutting_down() -> bool {
+    SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Stop everything and exit with `code` (with `force`: exit right away). Ignored if a
+/// shutdown is already running, so the first reason wins.
+pub fn request_exit(code: i32, force: bool, run_info: ArcMutRuntimeInfo) {
+    if is_shutting_down() {
+        return;
+    }
+    EXIT_CODE.store(code, std::sync::atomic::Ordering::SeqCst);
+    if force {
+        SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+        info!("Exiting immediately with {}", code);
+        kill_everything_left();
+        std::process::exit(code);
+    }
+    info!("Shutting down, will exit with {}", code);
+    shutdown_sequence(run_info);
+}
+
+/// As PID 1 of a container, nothing may outlive us: SIGKILL whatever is left in the PID
+/// namespace (kill(-1) as PID 1 reaches every process but ourselves). Not done when
+/// running under another init, where -1 would mean every process of the user.
+fn kill_everything_left() {
+    if nix::unistd::getpid().as_raw() == 1 {
+        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(-1), nix::sys::signal::Signal::SIGKILL);
+        // reap them so the runtime sees a clean exit
+        while let Ok(status) = nix::sys::wait::waitpid(None, Some(nix::sys::wait::WaitPidFlag::WNOHANG)) {
+            if status == nix::sys::wait::WaitStatus::StillAlive {
+                break;
+            }
+        }
+    }
+}
+
+fn exit_code() -> i32 {
+    EXIT_CODE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 // TODO maybe this should be available everywhere for situations where normally a panic would occur?
 pub fn shutdown_sequence(run_info: ArcMutRuntimeInfo) {
     if SHUTTING_DOWN
@@ -134,8 +177,25 @@ pub fn shutdown_sequence(run_info: ArcMutRuntimeInfo) {
     {
         // is already shutting down. Exit the process.
         warn!("Got a second termination signal. Exiting potentially dirty");
-        std::process::exit(0);
+        kill_everything_left();
+        std::process::exit(exit_code());
     }
+
+    // Overall deadline: stop timeouts are per unit (90s by default), but the container
+    // runtime only waits so long before SIGKILL. Better to clean up ourselves.
+    let deadline = match run_info.read() {
+        Ok(r) => r.config.shutdown_timeout,
+        Err(e) => e.into_inner().config.shutdown_timeout,
+    };
+    std::thread::spawn(move || {
+        std::thread::sleep(deadline);
+        error!(
+            "Stopping units took longer than {:?}; killing what is left",
+            deadline
+        );
+        kill_everything_left();
+        std::process::exit(exit_code());
+    });
 
     std::thread::spawn(move || {
         trace!("Shutting down");
@@ -179,7 +239,8 @@ pub fn shutdown_sequence(run_info: ArcMutRuntimeInfo) {
             .map_err(|e| error!("Error while cleaning up cgroups: {}", e));
         }
 
+        kill_everything_left();
         info!("Shutdown finished");
-        std::process::exit(0);
+        std::process::exit(exit_code());
     });
 }

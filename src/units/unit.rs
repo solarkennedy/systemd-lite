@@ -161,6 +161,33 @@ impl SocketState {
     }
 }
 
+/// Tell the lifecycle thread about failed starts (it decides on restarts and
+/// FailureAction=) and finished oneshots (SuccessAction=).
+fn report_start_outcome(
+    id: &UnitId,
+    conf: &ServiceConfig,
+    result: &Result<crate::services::StartResult, UnitOperationError>,
+) {
+    use crate::services::lifecycle::{report, termination_of, UnitEvent};
+    match result {
+        Err(UnitOperationError {
+            reason: UnitOperationErrorReason::ServiceStartError(reason),
+            ..
+        }) => report(UnitEvent::StartFailed {
+            id: id.clone(),
+            termination: termination_of(reason),
+        }),
+        Err(_) => report(UnitEvent::StartFailed {
+            id: id.clone(),
+            termination: None,
+        }),
+        Ok(crate::services::StartResult::Started) if conf.srcv_type == ServiceType::OneShot => {
+            report(UnitEvent::Finished { id: id.clone() })
+        }
+        Ok(_) => {}
+    }
+}
+
 impl ServiceState {
     fn activate(
         &mut self,
@@ -181,6 +208,7 @@ impl ServiceState {
         // The service's stdout/stderr pipes may be new: make the output handlers pick them up
         // (including whatever ExecStartPre= already wrote, even if the start failed).
         run_info.notify_eventfds();
+        report_start_outcome(id, conf, &start_res);
         match start_res {
             Ok(crate::services::StartResult::Started) => {
                 {
@@ -278,6 +306,7 @@ impl ServiceState {
         // The service's stdout/stderr pipes may be new: make the output handlers pick them up
         // (including whatever ExecStartPre= already wrote, even if the start failed).
         run_info.notify_eventfds();
+        report_start_outcome(id, conf, &start_res);
         match start_res {
             Ok(crate::services::StartResult::Started) => {
                 {
@@ -717,6 +746,7 @@ impl Unit {
 #[derive(Debug, Clone)]
 pub struct UnitConfig {
     pub description: String,
+    pub actions: UnitActions,
 
     /// This is needed for adding/removing units. All units in this set must be present
     /// or this unit is considered invalid os it has to be removed too / cannot be added.

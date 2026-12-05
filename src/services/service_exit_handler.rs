@@ -10,56 +10,19 @@ pub fn service_exit_handler_new_thread(
     run_info: ArcMutRuntimeInfo,
 ) {
     std::thread::spawn(move || {
-        let restart = service_exit_handler(pid, code, &*run_info.read().unwrap());
-        match restart {
-            Err(e) => error!("{}", e),
-            Ok(None) => {}
-            // Wait RestartSec= without holding the lock, so shutdown isn't held up, then
-            // restart unless the unit was stopped in the meantime.
-            Ok(Some((id, delay))) => {
-                std::thread::sleep(delay);
-                // If it died while starting, let that start attempt fail first.
-                let status = loop {
-                    let status = run_info
-                        .read()
-                        .unwrap()
-                        .unit_table
-                        .get(&id)
-                        .map(|u| u.common.status.read().unwrap().clone());
-                    if status != Some(UnitStatus::Starting) {
-                        break status;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                };
-                let run_info = &*run_info.read().unwrap();
-                // Restart after a crash while running, or after a failed start; not if the
-                // unit was stopped on purpose (shutdown, control interface) meanwhile.
-                let still_wanted = matches!(
-                    status,
-                    Some(UnitStatus::Started(_))
-                        | Some(UnitStatus::Stopped(StatusStopped::StoppedUnexpected, _))
-                );
-                if !still_wanted {
-                    trace!("Not restarting {}: status is now {:?}", id.name, status);
-                }
-                if still_wanted {
-                    trace!("Restart service {} after it died", id.name);
-                    if let Err(e) = crate::units::reactivate_unit(id, run_info) {
-                        error!("{}", e);
-                    }
-                }
-            }
+        if let Err(e) = service_exit_handler(pid, code, &*run_info.read().unwrap()) {
+            error!("{}", e);
         }
     });
 }
 
-/// Handles the exit of a process. Returns the service to restart and after how long, if
-/// it should be restarted.
+/// Handles the exit of a process: records it, and for the main process of a running
+/// service hands over to the lifecycle thread (restart or failure/success actions).
 pub fn service_exit_handler(
     pid: nix::unistd::Pid,
     code: ChildTermination,
     run_info: &RuntimeInfo,
-) -> Result<Option<(UnitId, std::time::Duration)>, String> {
+) -> Result<(), String> {
     trace!("Exit handler with pid: {}", pid);
 
     // Handle exiting of helper processes and oneshot processes
@@ -79,17 +42,17 @@ pub fn service_exit_handler(
                     );
                     // this will be collected by the thread that waits for the helper process to exit
                     pid_table_locked.insert(pid, PidEntry::HelperExited(code));
-                    return Ok(None);
+                    return Ok(());
                 }
                 PidEntry::HelperExited(_) => {
                     // TODO is this sensibel? How do we handle this?
                     error!("Pid exited that was already saved as exited");
-                    return Ok(None);
+                    return Ok(());
                 }
                 PidEntry::ServiceExited(_) => {
                     // TODO is this sensibel? How do we handle this?
                     error!("Pid exited that was already saved as exited");
-                    return Ok(None);
+                    return Ok(());
                 }
             },
             None => {
@@ -97,7 +60,7 @@ pub fn service_exit_handler(
                     "All processes spawned by systemd-lite have a pid entry. This did not: {}. Probably a rerooted orphan that got killed.",
                     pid
                 );
-                return Ok(None);
+                return Ok(());
             }
         }
     }
@@ -144,69 +107,35 @@ pub fn service_exit_handler(
                 mut_state
                     .srvc
                     .kill_all_remaining_processes(&srvc.conf, &unit.id.name);
-                return Ok(None);
+                return Ok(());
             }
         }
     }
 
-    trace!("Check if we want to restart the unit");
-    let name = &unit.id.name;
-    let restart_after = {
-        if let Specific::Service(srvc) = &unit.specific {
-            trace!(
-                "Service with id: {:?}, name: {} pid: {} exited with: {:?}",
-                srvc_id,
-                unit.id.name,
-                pid,
-                code
-            );
-
-            if srvc.conf.restart.should_restart(&code) {
-                Some(srvc.conf.restart_sec)
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    };
-
-    // check that the status is "Started". If thats not the case this service got killed by something else (control interface for example) so dont interfere
-    {
-        let status_locked = &*unit.common.status.read().unwrap();
-        if !(status_locked.is_started() || *status_locked == UnitStatus::Starting) {
-            trace!("Exit handler ignores exit of service {}. Its status is not 'Started'/'Starting', it is: {:?}", name, *status_locked);
-            return Ok(None);
-        }
+    let status = unit.common.status.read().unwrap().clone();
+    if status == UnitStatus::Starting {
+        // the start attempt notices this and reports the failed start itself
+        trace!("{} exited while starting", unit.id.name);
+        return Ok(());
     }
-
-    if let Some(delay) = restart_after {
-        trace!("Restart service {} in {:?}", name, delay);
-        return Ok(Some((srvc_id, delay)));
-    } else {
+    if !status.is_started() {
+        // stopped on purpose (shutdown, control interface): nothing to decide
         trace!(
-            "Recursively killing all services requiring service {}",
-            name
+            "Exit handler ignores exit of service {}. Its status is {:?}",
+            unit.id.name,
+            status
         );
-        loop {
-            let res = crate::units::deactivate_unit_recursive(&srvc_id, run_info.clone());
-            let retry = if let Err(e) = &res {
-                if let UnitOperationErrorReason::DependencyError(_) = e.reason {
-                    // Only retry if this is the case. This only occurs if, while the units are being deactivated,
-                    // another unit got activated that would not be able to run with this unit deactivated.
-                    // This should generally be pretty rare but it should be handled properly.
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            if !retry {
-                res.map_err(|e| format!("{}", e))?;
-                break;
-            }
-        }
+        return Ok(());
     }
-    Ok(None)
+    trace!(
+        "Service {} (pid {}) exited with {:?}",
+        unit.id.name,
+        pid,
+        code
+    );
+    crate::services::lifecycle::report(crate::services::lifecycle::UnitEvent::Exited {
+        id: srvc_id,
+        termination: code,
+    });
+    Ok(())
 }

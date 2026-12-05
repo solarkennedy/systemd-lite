@@ -30,12 +30,51 @@ pub struct ParsedTargetConfig {
 #[derive(Default)]
 pub struct ParsedUnitSection {
     pub description: String,
+    pub actions: UnitActions,
 
     pub wants: Vec<String>,
     pub requires: Vec<String>,
     pub before: Vec<String>,
     pub after: Vec<String>,
 }
+/// What to do with the container when a unit fails or finishes: systemd's
+/// FailureAction=/SuccessAction=. In a container, poweroff/reboot/halt mean exit too.
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub enum UnitAction {
+    None,
+    /// Stop all units, then exit.
+    Exit,
+    /// Exit right away.
+    ExitForce,
+}
+
+/// FailureAction= & co and the start limit, from [Unit].
+#[derive(Clone, Eq, PartialEq, Debug)]
+pub struct UnitActions {
+    /// None means "not set": the manager's default (config `failure.action`) applies.
+    pub failure_action: Option<UnitAction>,
+    pub success_action: UnitAction,
+    pub failure_exit_status: Option<u8>,
+    pub success_exit_status: Option<u8>,
+    /// StartLimitIntervalSec=; zero disables the limit.
+    pub start_limit_interval: std::time::Duration,
+    pub start_limit_burst: u32,
+}
+
+impl Default for UnitActions {
+    fn default() -> Self {
+        UnitActions {
+            failure_action: None,
+            success_action: UnitAction::None,
+            failure_exit_status: None,
+            success_exit_status: None,
+            // systemd's DefaultStartLimitIntervalSec= / DefaultStartLimitBurst=
+            start_limit_interval: std::time::Duration::from_secs(10),
+            start_limit_burst: 5,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ParsedSingleSocketConfig {
     pub kind: crate::sockets::SocketKind,

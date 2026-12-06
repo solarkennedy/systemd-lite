@@ -54,7 +54,7 @@ if [ "$current" != "$version" ]; then
     fi
     sed -i "0,/^version = \".*\"/s//version = \"$version\"/" Cargo.toml
     # updates Cargo.lock's entry for us, nothing else
-    cargo metadata --offline --format-version 1 >/dev/null
+    cargo metadata --format-version 1 >/dev/null
 fi
 
 step "tests"

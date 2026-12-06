@@ -1,6 +1,6 @@
 [package]
 name = "systemd-lite"
-version = "0.1.0"
+version = "0.3.0"
 authors = ["Moritz Borcherding <moritz.borcherding@web.de>"]
 edition = "2018"
 

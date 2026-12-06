@@ -12,6 +12,9 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
+# the same toolchain the binaries are built with
+export RUSTUP_TOOLCHAIN=$(sed -n 's/^toolchain=//p' tools/build-release.sh)
+export PATH=$HOME/.cargo/bin:$PATH
 
 version=${1:?usage: tools/release.sh VERSION [--dry-run] [--no-e2e]}
 version=${version#v}
@@ -44,14 +47,14 @@ $dry_run || gh auth status >/dev/null 2>&1 || die "gh is not logged in"
 current=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 if [ "$current" != "$version" ]; then
     step "setting the version to $version (was $current)"
-    sed -i "0,/^version = \".*\"/s//version = \"$version\"/" Cargo.toml
-    # update Cargo.lock's entry for us, nothing else
-    cargo update --offline -p systemd-lite >/dev/null 2>&1 || cargo metadata --offline --format-version 1 >/dev/null
     if $dry_run; then
         trap 'git checkout -q Cargo.toml Cargo.lock' EXIT
     else
         trap '[ -n "$(git status --porcelain Cargo.toml Cargo.lock)" ] && echo "release: version bump left uncommitted; undo with: git checkout Cargo.toml Cargo.lock" >&2' EXIT
     fi
+    sed -i "0,/^version = \".*\"/s//version = \"$version\"/" Cargo.toml
+    # updates Cargo.lock's entry for us, nothing else
+    cargo metadata --offline --format-version 1 >/dev/null
 fi
 
 step "tests"

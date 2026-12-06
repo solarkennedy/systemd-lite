@@ -95,7 +95,7 @@ ENTRYPOINT ["/sbin/init"]
 $(cat dist/SHA256SUMS)
 \`\`\`
 
-Built with Rust $(rustc --version | cut -d' ' -f2) from $(git rev-parse --short HEAD); \`tools/build-release.sh $version\` at this tag reproduces them. The arm64 binary is built but not tested.
+Built with Rust $(rustc --version | cut -d' ' -f2); running \`tools/build-release.sh\` at $tag reproduces them. The arm64 binary is built but not tested.
 
 NOTES
     if [ -n "$previous" ]; then

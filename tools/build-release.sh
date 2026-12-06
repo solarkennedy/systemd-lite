@@ -31,8 +31,11 @@ for arch in amd64:x86_64 arm64:aarch64; do
     name=${arch%%:*}
     target=${arch#*:}-unknown-linux-musl
     echo "== building $name ($target)"
-    cargo build --quiet --locked --release --target "$target" --features linux_eventfd \
-        --bin systemd-lite
+    if ! log=$(cargo build --quiet --locked --release --target "$target" \
+        --features linux_eventfd --bin systemd-lite 2>&1); then
+        echo "$log" >&2
+        exit 1
+    fi
     cp "$CARGO_TARGET_DIR/$target/release/systemd-lite" "dist/systemd-lite-$name"
 done
 rm -rf "$CARGO_TARGET_DIR"

@@ -34,16 +34,28 @@ impl Scenario {
             .env("SYSTEMD_LITE_TARGET_UNIT", "test.target")
             .env("SYSTEMD_LITE_NOTIFICATIONS_DIR", self.dir.join("notify"))
             .stdin(Stdio::null())
-            .stdout(std::fs::File::create(self.dir.join("log")).unwrap())
-            .stderr(Stdio::null());
+            .env("SYSTEMD_LITE_JOURNAL_DIR", self.dir.join("journal"))
+            .stdout(std::fs::File::create(self.dir.join("stdout")).unwrap())
+            .stderr(std::fs::File::create(self.dir.join("stderr")).unwrap());
         for (k, v) in extra_env {
             cmd.env(k, v);
         }
         cmd.spawn().unwrap()
     }
 
+    /// What the container's stdout got.
+    fn out(&self) -> String {
+        std::fs::read_to_string(self.dir.join("stdout")).unwrap_or_default()
+    }
+
+    /// What the container's stderr got.
+    fn err(&self) -> String {
+        std::fs::read_to_string(self.dir.join("stderr")).unwrap_or_default()
+    }
+
+    /// Both, for messages and failure output.
     fn log(&self) -> String {
-        std::fs::read_to_string(self.dir.join("log")).unwrap_or_default()
+        format!("--- stderr:\n{}--- stdout:\n{}", self.err(), self.out())
     }
 }
 
@@ -301,4 +313,143 @@ fn pass_environment_off_is_like_systemd() {
     let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
     assert_eq!(read("plain").trim(), "||");
     assert_eq!(read("pass").trim(), "from-container||");
+}
+
+/// systemd-lite's messages and services' stderr go to stderr, services' stdout to stdout,
+/// each line naming its unit. A last line without a newline isn't lost.
+#[test]
+fn output_streams_are_kept_apart() {
+    let s = Scenario::new(
+        "streams",
+        &[(
+            "talk.service",
+            "[Service]\nType=oneshot\n\
+             ExecStart=/bin/sh -c 'echo to-out; echo to-err >&2; printf no-newline'\n",
+        )],
+    );
+    let mut child = s.start(&[]);
+    assert_eq!(wait(&mut child, Duration::from_secs(10)), Some(0), "{}", s.log());
+    let (out, err) = (s.out(), s.err());
+    assert!(out.lines().any(|l| l == "talk.service: to-out"), "{}", s.log());
+    assert!(out.lines().any(|l| l == "talk.service: no-newline"), "{}", s.log());
+    assert!(err.lines().any(|l| l == "talk.service: to-err"), "{}", s.log());
+    assert!(err.contains("systemd-lite: Finished talk.service"), "{}", s.log());
+    assert!(!out.contains("systemd-lite:"), "{}", s.log());
+    assert!(!err.contains("to-out"), "{}", s.log());
+}
+
+/// StandardOutput=file: takes stderr along unless StandardError= says otherwise.
+#[test]
+fn standard_output_file_takes_stderr_along() {
+    let dir = scenario_dir("file");
+    let s = Scenario::new(
+        "file",
+        &[(
+            "file.service",
+            &format!(
+                "[Service]\nType=oneshot\nStandardOutput=file:{}\n\
+                 ExecStart=/bin/sh -c 'echo out; echo err >&2'\n",
+                dir.join("svc.log").display()
+            ),
+        )],
+    );
+    let mut child = s.start(&[]);
+    assert_eq!(wait(&mut child, Duration::from_secs(10)), Some(0), "{}", s.log());
+    let file = std::fs::read_to_string(dir.join("svc.log")).unwrap_or_default();
+    assert_eq!(file, "out\nerr\n", "{}", s.log());
+    assert!(!s.log().contains("file.service: "), "{}", s.log());
+}
+
+/// Programs logging through syslog(3) show up too; warnings and worse on stderr.
+#[test]
+fn syslog_messages_are_logged() {
+    let dir = scenario_dir("syslog");
+    let socket = dir.join("journal/dev-log");
+    let s = Scenario::new(
+        "syslog",
+        &[(
+            "logs.service",
+            &format!(
+                "[Service]\nType=oneshot\n\
+                 ExecStart=/bin/sh -c '/usr/bin/logger -d -u {sock} -t mytag -p user.err bad-thing; \
+                 /usr/bin/logger -d -u {sock} -t mytag -p user.info fine-thing'\n",
+                sock = socket.display()
+            ),
+        )],
+    );
+    let mut child = s.start(&[]);
+    assert_eq!(wait(&mut child, Duration::from_secs(10)), Some(0), "{}", s.log());
+    assert!(
+        s.err().lines().any(|l| l.starts_with("mytag") && l.ends_with(": bad-thing")),
+        "{}",
+        s.log()
+    );
+    assert!(
+        s.out().lines().any(|l| l.starts_with("mytag") && l.ends_with(": fine-thing")),
+        "{}",
+        s.log()
+    );
+}
+
+/// log.format=json: one object per line; `<N>` prefixes set the level.
+#[test]
+fn json_log_format() {
+    let s = Scenario::new(
+        "json",
+        &[(
+            "j.service",
+            "[Service]\nType=oneshot\nExecStart=/bin/sh -c 'echo \"<3>it \\\"broke\\\"\"; echo plain'\n",
+        )],
+    );
+    let mut child = s.start(&[("SYSTEMD_LITE_LOG_FORMAT", "json")]);
+    assert_eq!(wait(&mut child, Duration::from_secs(10)), Some(0), "{}", s.log());
+    let out: Vec<serde_json::Value> = s
+        .out()
+        .lines()
+        .map(|l| serde_json::from_str(l).expect(l))
+        .collect();
+    assert!(
+        out.contains(&serde_json::json!({
+            "source": "j.service", "level": "err", "stream": "stdout", "msg": "it \"broke\""
+        })),
+        "{}",
+        s.log()
+    );
+    assert!(
+        out.contains(&serde_json::json!({
+            "source": "j.service", "level": "info", "stream": "stdout", "msg": "plain"
+        })),
+        "{}",
+        s.log()
+    );
+    for line in s.err().lines() {
+        let v: serde_json::Value = serde_json::from_str(line).expect(line);
+        assert_eq!(v["source"], "systemd-lite");
+    }
+}
+
+/// A service gets stdin, stdout and stderr, and none of the manager's or other services'
+/// file descriptors.
+#[test]
+fn services_inherit_no_stray_fds() {
+    let s = Scenario::new(
+        "fds",
+        &[
+            ("other.service", "[Service]\nExecStart=/bin/sleep 6301\n"),
+            (
+                "fds.service",
+                "[Service]\nType=oneshot\nExecStartPre=/bin/sleep 0.3\nExecStart=/bin/ls /proc/self/fd\n",
+            ),
+        ],
+    );
+    let mut child = s.start(&[]);
+    std::thread::sleep(Duration::from_millis(1500));
+    let _ = stop(&mut child);
+    // ls may show the directory it opened itself as 3
+    let fds: Vec<String> = s
+        .out()
+        .lines()
+        .filter_map(|l| l.strip_prefix("fds.service: ").map(str::to_owned))
+        .collect();
+    assert!(fds == ["0", "1", "2"] || fds == ["0", "1", "2", "3"], "{}", s.log());
 }

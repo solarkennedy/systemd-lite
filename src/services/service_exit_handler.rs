@@ -92,6 +92,9 @@ pub fn service_exit_handler(
         }
     };
 
+    // log what it wrote last, even without a final newline
+    crate::output::process_exited(&srvc_id);
+
     let unit = match run_info.unit_table.get(&srvc_id) {
         Some(unit) => unit,
         None => {

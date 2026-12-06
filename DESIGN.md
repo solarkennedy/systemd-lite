@@ -27,9 +27,12 @@ tested end to end (`tools/e2e-debian.sh`) on a stock Debian trixie image with ng
 - offline `systemctl enable/disable/mask/...`, identical to systemd's
 - Condition*=/Assert*= (all of systemd's checks; inside a container,
   ConditionVirtualization= sees `container`), SIGRTMIN+n shutdown signals
+- logging: services' stdout to stdout, systemd-lite's messages and services' stderr to
+  stderr, every line labelled; syslog (`/dev/log`) and journal-socket messages are
+  received; `<N>` level prefixes; optional JSON lines
 
 Not yet: drop-ins, templates, RemainAfterExit=, KillMode=/KillSignal=, the
-live `systemctl` verbs, a readiness file, and the fd leak into services.
+live `systemctl` verbs and a readiness file.
 
 ## Why Rust, and not systemd's own C parsers
 
@@ -151,8 +154,19 @@ A machine never "finishes", but a container has to. We reuse systemd's own knobs
 
 ### Logging
 
-There's no journal. Service stdout/stderr go to our stdout/stderr, each line prefixed
-with the unit name (optional, for log pipelines that dislike prefixes).
+There's no journal; everything goes to the container's output. Streams are kept apart
+so collectors can tell them apart: services' stdout to our stdout; our own messages
+and services' stderr to our stderr. Each line starts with its source
+(`nginx.service: ...`, `systemd-lite: ...`, `sshd[41]: ...`), or is a JSON object with
+`source`, `level`, `stream` and `msg` (`log.format=json`).
+
+Services' pipes are read by one output thread that keeps its own line buffers, so it
+never waits on a service's state lock (a service still starting can't fill its pipe
+and stall). On a process exit its pipes are drained and a partial last line flushed.
+
+Daemons that log through syslog(3) would be silent otherwise, so we bind
+`/run/systemd/journal/dev-log` (and link `/dev/log` to it as PID 1) and journald's
+native `/run/systemd/journal/socket`. Warning and worse go to stderr.
 `StandardOutput=journal`/`kmsg`/`syslog` are treated as `inherit`; `file:`,
 `append:`, `truncate:` and `null` work as documented.
 

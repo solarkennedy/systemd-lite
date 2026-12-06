@@ -140,7 +140,7 @@ pub fn request_exit(code: i32, force: bool, run_info: ArcMutRuntimeInfo) {
         SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::SeqCst);
         info!("Exiting immediately with {}", code);
         kill_everything_left();
-        std::process::exit(code);
+        exit_now(code);
     }
     info!("Shutting down, will exit with {}", code);
     shutdown_sequence(run_info);
@@ -179,7 +179,7 @@ pub fn shutdown_sequence(run_info: ArcMutRuntimeInfo) {
         // is already shutting down. Exit the process.
         warn!("Got a second termination signal. Exiting potentially dirty");
         kill_everything_left();
-        std::process::exit(exit_code());
+        exit_now(exit_code());
     }
 
     // Overall deadline: stop timeouts are per unit (90s by default), but the container
@@ -195,7 +195,7 @@ pub fn shutdown_sequence(run_info: ArcMutRuntimeInfo) {
             deadline
         );
         kill_everything_left();
-        std::process::exit(exit_code());
+        exit_now(exit_code());
     });
 
     std::thread::spawn(move || {
@@ -242,6 +242,12 @@ pub fn shutdown_sequence(run_info: ArcMutRuntimeInfo) {
 
         kill_everything_left();
         info!("Shutdown finished");
-        std::process::exit(exit_code());
+        exit_now(exit_code());
     });
+}
+
+/// The manager's last act: log what services left in their pipes, then exit.
+fn exit_now(code: i32) -> ! {
+    crate::output::drain_all();
+    std::process::exit(code)
 }

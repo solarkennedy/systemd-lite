@@ -57,7 +57,8 @@ fi
 
 sudo install -D -m755 "$bin" "$root/usr/lib/systemd-lite/systemd-lite"
 
-log=$work/pid1.log
+log=$work/pid1.log   # the container's stderr: systemd-lite's messages, services' stderr
+out=$work/pid1.out   # the container's stdout: services' stdout, syslog below warning
 
 # Start systemd-lite as PID 1 in fresh namespaces; sets $pid1 (its pid on the host).
 start_container() {
@@ -65,11 +66,16 @@ start_container() {
         ip link set lo up
         mount --make-rprivate /
         mount -t proc proc $root/proc
-        mount --rbind /dev $root/dev
+        # a minimal /dev like container runtimes make: no /dev/log
+        mount -t tmpfs -o mode=755 tmpfs $root/dev
+        for n in null zero full random urandom tty; do
+            touch $root/dev/\$n && mount --bind /dev/\$n $root/dev/\$n
+        done
+        mkdir $root/dev/pts $root/dev/shm
         mount -t tmpfs tmpfs $root/run
         mount -t tmpfs tmpfs $root/tmp
         hostname e2e
-        exec env E2E_FROM_RUNTIME=hello chroot $root /usr/lib/systemd-lite/systemd-lite' > $log 2>&1; echo container-exit=\$? >> $log" &
+        exec env E2E_FROM_RUNTIME=hello chroot $root /usr/lib/systemd-lite/systemd-lite' > $out 2> $log; echo container-exit=\$? >> $log" &
     pid1=""
     for _ in $(seq 50); do
         pid1=$(pgrep -f '^/usr/lib/systemd-lite/systemd-lite$') && break
@@ -135,11 +141,18 @@ sleep 1
 check "sshd restarted after SIGKILL (Restart=on-failure)" \
     in_ns sh -c "p=\$(pgrep -x sshd) && [ \"\$p\" != '$old_sshd' ]"
 check "no zombies after the crash" in_ns sh -c '! ps -eo stat | grep -q "^Z"'
+check "/dev/log was created"  in_ns test -S /dev/log
+check "sshd's syslog messages are logged" grep -Eq '^sshd\[[0-9]+\]: Server listening' "$out"
+check "cron's syslog messages are logged" grep -Eq '^cron\[[0-9]+\]: ' "$out"
+check "systemd-lite's messages go to stderr" grep -q '^systemd-lite: Started cron.service' "$log"
+check "and not to stdout" sh -c "! grep -q '^systemd-lite:' '$out'"
 
 echo "== SIGTERM to PID 1 (what Kubernetes sends)"
 stop_container TERM
 echo "== errors in log"
-grep -E '\]\[ERROR\]' "$log" | sed 's/^\[[^]]*\]\[[^]]*\]//' | cut -c1-200 | sort | uniq -c
+grep '^systemd-lite: error:' "$log" | cut -c1-200 | sort | uniq -c
+echo "== container stdout (first lines)"
+head -15 "$out"
 
 echo "== again, stopped with SIGRTMIN+3 (STOPSIGNAL of systemd images)"
 start_container

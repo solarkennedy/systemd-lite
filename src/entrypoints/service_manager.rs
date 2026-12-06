@@ -34,10 +34,7 @@ pub fn run_service_manager() {
         Ok(conf) => conf,
         Err(e) => {
             error!("Error while loading the conf: {}", e);
-            unrecoverable_error(format!(
-                "Reading conf did not work. See stdout or log at: {:?}",
-                log_conf.log_dir
-            ));
+            unrecoverable_error("Reading the config did not work".to_owned());
             // unrecoverable_error always shutsdown systemd-lite
             unreachable!("");
         }
@@ -85,8 +82,10 @@ pub fn run_service_manager() {
     control::open_all_sockets(run_info.clone(), &conf);
 
     start_notification_handler_thread(run_info.clone());
-    start_stdout_handler_thread(run_info.clone());
-    start_stderr_handler_thread(run_info.clone());
+    crate::output::start_output_thread();
+    if conf.syslog {
+        crate::syslog::start(&conf.journal_dir);
+    }
 
     socket_activation::start_socketactivation_thread(run_info.clone());
     crate::services::lifecycle::start_lifecycle_thread(run_info.clone());
@@ -116,7 +115,6 @@ pub fn run_service_manager() {
 /// restarts the pod), which beats any attempt to recover in place.
 fn unrecoverable_error(error: String) {
     error!("Unrecoverable error: {}", error);
-    eprintln!("systemd-lite: unrecoverable error: {}", error);
     std::process::exit(1);
 }
 
@@ -184,8 +182,6 @@ fn prepare_runtimeinfo(conf: &config::Config, dry_run: bool) -> runtime_info::Ar
         pid_table: pid_table,
         fd_store: std::sync::RwLock::new(crate::fd_store::FDStore::default()),
         config: conf.clone(),
-        stdout_eventfd: platform::make_event_fd().unwrap(),
-        stderr_eventfd: platform::make_event_fd().unwrap(),
         notification_eventfd: platform::make_event_fd().unwrap(),
         socket_activation_eventfd: platform::make_event_fd().unwrap(),
     }));
@@ -196,16 +192,6 @@ fn prepare_runtimeinfo(conf: &config::Config, dry_run: bool) -> runtime_info::Ar
 fn start_notification_handler_thread(run_info: runtime_info::ArcMutRuntimeInfo) {
     std::thread::spawn(move || {
         notification_handler::handle_all_streams(run_info.clone());
-    });
-}
-fn start_stdout_handler_thread(run_info: runtime_info::ArcMutRuntimeInfo) {
-    std::thread::spawn(move || {
-        notification_handler::handle_all_std_out(run_info.clone());
-    });
-}
-fn start_stderr_handler_thread(run_info: runtime_info::ArcMutRuntimeInfo) {
-    std::thread::spawn(move || {
-        notification_handler::handle_all_std_err(run_info.clone());
     });
 }
 fn start_signal_handler_thread(

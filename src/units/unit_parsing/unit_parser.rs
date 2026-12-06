@@ -296,6 +296,20 @@ pub fn parse_exec_section(
     let group = last_value(section.remove("GROUP"));
     let stdout = last_value(section.remove("STANDARDOUTPUT"));
     let stderr = last_value(section.remove("STANDARDERROR"));
+    let syslog_level = match last_value(section.remove("SYSLOGLEVEL")) {
+        Some(l) => crate::output::parse_level(&l).unwrap_or_else(|| {
+            log::warn!("Ignoring unknown SyslogLevel={}", l);
+            crate::output::LEVEL_INFO
+        }),
+        None => crate::output::LEVEL_INFO,
+    };
+    // lines are labelled with the unit name and there are no facilities to sort by
+    section.remove("SYSLOGFACILITY");
+    section.remove("SYSLOGIDENTIFIER");
+    let syslog_level_prefix = match last_value(section.remove("SYSLOGLEVELPREFIX")) {
+        Some(v) => string_to_bool(&v),
+        None => true,
+    };
     let supplementary_groups = section.remove("SUPPLEMENTARYGROUPS");
     let environment = section.remove("ENVIRONMENT");
     let environment_files = section.remove("ENVIRONMENTFILE");
@@ -396,6 +410,8 @@ pub fn parse_exec_section(
         group,
         stderr_path,
         stdout_path,
+        syslog_level,
+        syslog_level_prefix,
         supplementary_groups: split_list(supplementary_groups.unwrap_or_default()),
         environment,
         environment_files,

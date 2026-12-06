@@ -251,7 +251,7 @@ fn succeeded(id: &UnitId, termination: Option<ChildTermination>, run_info: &ArcM
             .unwrap_or(0);
         (actions.success_action, status)
     };
-    info!("{} finished", id.name);
+    info!("Finished {}", id.name);
     match action {
         UnitAction::None => exit_if_nothing_left(run_info, 1),
         UnitAction::Exit => crate::shutdown::request_exit(status, false, run_info.clone()),

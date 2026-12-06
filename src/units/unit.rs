@@ -206,8 +206,7 @@ impl ServiceState {
                 unit_id: id.clone(),
                 reason: UnitOperationErrorReason::ServiceStartError(e),
             });
-        // The service's stdout/stderr pipes may be new: make the output handlers pick them up
-        // (including whatever ExecStartPre= already wrote, even if the start failed).
+        // The service's notification socket may be new: make its handler pick it up.
         run_info.notify_eventfds();
         report_start_outcome(id, conf, &start_res);
         match start_res {
@@ -304,8 +303,7 @@ impl ServiceState {
                 unit_id: id.clone(),
                 reason: UnitOperationErrorReason::ServiceStartError(e),
             });
-        // The service's stdout/stderr pipes may be new: make the output handlers pick them up
-        // (including whatever ExecStartPre= already wrote, even if the start failed).
+        // The service's notification socket may be new: make its handler pick it up.
         run_info.notify_eventfds();
         report_start_outcome(id, conf, &start_res);
         match start_res {
@@ -921,6 +919,8 @@ pub struct ExecConfig {
     pub supplementary_groups: Vec<nix::unistd::Gid>,
     pub stdout_path: Option<StdIoOption>,
     pub stderr_path: Option<StdIoOption>,
+    pub syslog_level: u8,
+    pub syslog_level_prefix: bool,
     pub environment: Option<EnvVars>,
     pub environment_files: Vec<EnvironmentFile>,
     pub pass_environment: Vec<String>,

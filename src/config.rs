@@ -2,8 +2,8 @@
 //!
 //! Currently configurable:
 //! ### Logging
-//! 1. Wether or not to log to disk (and the dir to put the logs in)
-//! 1. Wether or not to log to stdout
+//! 1. The level of systemd-lite's own messages, and the format (text or json)
+//! 1. Whether to receive syslog/journal messages, and where
 //!
 //! ### General config
 //! 1. Where to find the units (one or more directories)
@@ -17,9 +17,8 @@ use toml;
 pub struct LoggingConfig {
     /// `log.level`: error, warn, info (default), debug or trace.
     pub level: log::LevelFilter,
-    pub log_to_stdout: bool,
-    pub log_to_disk: bool,
-    pub log_dir: PathBuf,
+    /// `log.format`: text (default) or json.
+    pub format: crate::output::Format,
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +37,11 @@ pub struct Config {
     pub target_unit: String,
     pub notification_sockets_dir: PathBuf,
     pub self_path: PathBuf,
+    /// Receive syslog and journal messages (`syslog`, default true).
+    pub syslog: bool,
+    /// Where the syslog and journal sockets go (`journal.dir`, default
+    /// /run/systemd/journal, where programs look for them).
+    pub journal_dir: PathBuf,
 }
 
 #[derive(Debug)]
@@ -78,14 +82,14 @@ fn load_toml(
             );
         }
 
-        if let Some(toml::Value::String(val)) = map.get("logging_dir") {
-            settings.insert("logging.dir".to_owned(), SettingValue::Str(val.clone()));
+        if let Some(toml::Value::String(val)) = map.get("log_format") {
+            settings.insert("log.format".to_owned(), SettingValue::Str(val.clone()));
         }
-        if let Some(toml::Value::Boolean(val)) = map.get("log_to_disk") {
-            settings.insert("logging.to.disk".to_owned(), SettingValue::Boolean(*val));
+        if let Some(toml::Value::Boolean(val)) = map.get("syslog") {
+            settings.insert("syslog".to_owned(), SettingValue::Boolean(*val));
         }
-        if let Some(toml::Value::Boolean(val)) = map.get("log_to_stdout") {
-            settings.insert("logging.to.stdout".to_owned(), SettingValue::Boolean(*val));
+        if let Some(toml::Value::String(val)) = map.get("journal_dir") {
+            settings.insert("journal.dir".to_owned(), SettingValue::Str(val.clone()));
         }
         if let Some(toml::Value::Boolean(val)) = map.get("pass_environment") {
             settings.insert("pass.environment".to_owned(), SettingValue::Boolean(*val));
@@ -149,14 +153,14 @@ fn load_json(
             );
         }
 
-        if let Some(serde_json::Value::String(val)) = map.get("logging_dir") {
-            settings.insert("logging.dir".to_owned(), SettingValue::Str(val.clone()));
+        if let Some(serde_json::Value::String(val)) = map.get("log_format") {
+            settings.insert("log.format".to_owned(), SettingValue::Str(val.clone()));
         }
-        if let Some(serde_json::Value::Bool(val)) = map.get("log_to_disk") {
-            settings.insert("logging.to.disk".to_owned(), SettingValue::Boolean(*val));
+        if let Some(serde_json::Value::Bool(val)) = map.get("syslog") {
+            settings.insert("syslog".to_owned(), SettingValue::Boolean(*val));
         }
-        if let Some(serde_json::Value::Bool(val)) = map.get("log_to_stdout") {
-            settings.insert("logging.to.stdout".to_owned(), SettingValue::Boolean(*val));
+        if let Some(serde_json::Value::String(val)) = map.get("journal_dir") {
+            settings.insert("journal.dir".to_owned(), SettingValue::Str(val.clone()));
         }
         if let Some(serde_json::Value::String(val)) = map.get("target_unit") {
             settings.insert("target.unit".to_owned(), SettingValue::Str(val.clone()));
@@ -212,11 +216,6 @@ pub fn load_config(config_path: &Option<PathBuf>) -> (LoggingConfig, Result<Conf
         }
     });
 
-    let log_dir = settings.get("logging.dir").map(|dir| match dir {
-        SettingValue::Str(s) => Some(PathBuf::from(s)),
-        _ => None,
-    });
-
     // from a file these are booleans, from the environment strings
     let get_bool = |key: &str| {
         settings.get(key).map(|val| match val {
@@ -225,8 +224,17 @@ pub fn load_config(config_path: &Option<PathBuf>) -> (LoggingConfig, Result<Conf
             _ => false,
         })
     };
-    let log_to_stdout = get_bool("logging.to.stdout");
-    let log_to_disk = get_bool("logging.to.disk");
+    let format = match settings.get("log.format") {
+        Some(SettingValue::Str(s)) => s.parse().unwrap_or_else(|e| {
+            eprintln!("systemd-lite: warning: {}", e);
+            crate::output::Format::Text
+        }),
+        _ => crate::output::Format::Text,
+    };
+    let journal_dir = match settings.get("journal.dir") {
+        Some(SettingValue::Str(s)) => PathBuf::from(s),
+        _ => PathBuf::from("/run/systemd/journal"),
+    };
     let level = match settings.get("log.level") {
         Some(SettingValue::Str(s)) => s.parse::<log::LevelFilter>().unwrap_or(log::LevelFilter::Info),
         _ => log::LevelFilter::Info,
@@ -277,6 +285,8 @@ pub fn load_config(config_path: &Option<PathBuf>) -> (LoggingConfig, Result<Conf
 
     let config = Config {
         pass_environment: get_bool("pass.environment").unwrap_or(true),
+        syslog: get_bool("syslog").unwrap_or(true),
+        journal_dir,
         default_failure_action,
         shutdown_timeout,
         unit_dirs: unit_dirs.unwrap_or_else(crate::units::default_unit_dirs),
@@ -315,14 +325,7 @@ pub fn load_config(config_path: &Option<PathBuf>) -> (LoggingConfig, Result<Conf
     };
 
     (
-        LoggingConfig {
-            level,
-            log_dir: log_dir
-                .unwrap_or_else(|| Some(PathBuf::from("./logs")))
-                .unwrap_or_else(|| PathBuf::from("./logs")),
-            log_to_disk: log_to_disk.unwrap_or(false),
-            log_to_stdout: log_to_stdout.unwrap_or(true),
-        },
+        LoggingConfig { level, format },
         conf,
     )
 }

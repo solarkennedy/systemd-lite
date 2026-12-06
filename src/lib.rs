@@ -27,6 +27,7 @@ pub mod dbus_wait;
 pub mod entrypoints;
 pub mod fd_store;
 pub mod logging;
+pub mod output;
 pub mod notification_handler;
 pub mod platform;
 pub mod runtime_info;
@@ -35,6 +36,7 @@ pub mod shutdown;
 pub mod signal_handler;
 pub mod socket_activation;
 pub mod sockets;
+pub mod syslog;
 pub mod systemctl;
 pub mod units;
 

@@ -27,7 +27,7 @@ mod pipe_eventfd {
     }
 
     pub fn make_event_fd() -> Result<EventFd, String> {
-        let (r, w) = nix::unistd::pipe().map_err(|e| format!("Error creating pipe, {}", e))?;
+        let (r, w) = nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC).map_err(|e| format!("Error creating pipe, {}", e))?;
         Ok(EventFd(r, w))
     }
 

@@ -1,6 +1,5 @@
-//! collect the different streams from the services
-//! Stdout and stderr get redirected to the normal stdout/err but are prefixed with a unique string to identify their output
-//! streams from the notification sockets get parsed and applied to the respective service
+//! Messages on the services' notification sockets (sd_notify) are parsed and applied to
+//! the respective service. Their stdout/stderr is handled by `output`.
 
 use log::trace;
 use log::warn;
@@ -8,7 +7,6 @@ use log::warn;
 use crate::platform::reset_event_fd;
 use crate::runtime_info::*;
 use crate::services::Service;
-use crate::services::StdIo;
 use crate::units::*;
 use std::{collections::HashMap, os::unix::io::AsRawFd};
 
@@ -110,149 +108,8 @@ pub fn handle_all_streams(run_info: ArcMutRuntimeInfo) {
                     }
                 }
             }
-            Err(e) => {
-                warn!("Error while selecting: {}", e);
-            }
-        }
-    }
-}
-
-pub fn handle_all_std_out(run_info: ArcMutRuntimeInfo) {
-    let eventfd = { run_info.read().unwrap().stdout_eventfd };
-    loop {
-        // need to collect all again. There might be a newly started service
-        let fd_to_srvc_id = collect_from_srvc(run_info.clone(), |map, srvc, id| {
-            if let Some(StdIo::Piped(r, _w)) = &srvc.stdout {
-                map.insert(*r, id);
-            }
-        });
-
-        let mut fdset = nix::sys::select::FdSet::new();
-        for fd in fd_to_srvc_id.keys() {
-            fdset.insert(*fd);
-        }
-        fdset.insert(eventfd.read_end());
-
-        let result = nix::sys::select::select(None, Some(&mut fdset), None, None, None);
-
-        let run_info_locked = run_info.read().unwrap();
-        let unit_table = &run_info_locked.unit_table;
-        match result {
-            Ok(_) => {
-                if fdset.contains(eventfd.read_end()) {
-                    trace!("Interrupted stdout select because the eventfd fired");
-                    reset_event_fd(eventfd);
-                    trace!("Reset eventfd value");
-                }
-                let mut buf = [0u8; 512];
-                for (fd, id) in &fd_to_srvc_id {
-                    if fdset.contains(*fd) {
-                        if let Some(srvc_unit) = unit_table.get(id) {
-                            let name = srvc_unit.id.name.clone();
-                            if let Specific::Service(srvc) = &srvc_unit.specific {
-                                let Ok(mut guard) = srvc.state.try_write() else {
-                                    continue;
-                                };
-                                let mut_state = &mut *guard;
-                                let status = srvc_unit.common.status.read().unwrap();
-
-                                let old_flags =
-                                    nix::fcntl::fcntl(*fd, nix::fcntl::FcntlArg::F_GETFL).unwrap();
-                                let old_flags = nix::fcntl::OFlag::from_bits(old_flags).unwrap();
-                                let mut new_flags = old_flags.clone();
-                                new_flags.insert(nix::fcntl::OFlag::O_NONBLOCK);
-                                nix::fcntl::fcntl(*fd, nix::fcntl::FcntlArg::F_SETFL(new_flags))
-                                    .unwrap();
-
-                                ////
-                                let bytes = match nix::unistd::read(*fd, &mut buf[..]) {
-                                    Ok(b) => b,
-                                    Err(nix::Error::EWOULDBLOCK) => 0,
-                                    Err(e) => panic!("{}", e),
-                                };
-                                ////
-
-                                nix::fcntl::fcntl(*fd, nix::fcntl::FcntlArg::F_SETFL(old_flags))
-                                    .unwrap();
-
-                                mut_state.srvc.stdout_buffer.extend(&buf[..bytes]);
-                                mut_state.srvc.log_stdout_lines(&name, &status).unwrap();
-                            }
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                warn!("Error while selecting: {}", e);
-            }
-        }
-    }
-}
-
-pub fn handle_all_std_err(run_info: ArcMutRuntimeInfo) {
-    let eventfd = { run_info.read().unwrap().stderr_eventfd };
-    loop {
-        // need to collect all again. There might be a newly started service
-        let fd_to_srvc_id = collect_from_srvc(run_info.clone(), |map, srvc, id| {
-            if let Some(StdIo::Piped(r, _w)) = &srvc.stderr {
-                map.insert(*r, id);
-            }
-        });
-
-        let mut fdset = nix::sys::select::FdSet::new();
-        for fd in fd_to_srvc_id.keys() {
-            fdset.insert(*fd);
-        }
-        fdset.insert(eventfd.read_end());
-
-        let result = nix::sys::select::select(None, Some(&mut fdset), None, None, None);
-        let run_info_locked = run_info.read().unwrap();
-        let unit_table = &run_info_locked.unit_table;
-
-        match result {
-            Ok(_) => {
-                if fdset.contains(eventfd.read_end()) {
-                    trace!("Interrupted stderr select because the eventfd fired");
-                    reset_event_fd(eventfd);
-                    trace!("Reset eventfd value");
-                }
-                let mut buf = [0u8; 512];
-                for (fd, id) in &fd_to_srvc_id {
-                    if fdset.contains(*fd) {
-                        if let Some(srvc_unit) = unit_table.get(id) {
-                            let name = srvc_unit.id.name.clone();
-                            if let Specific::Service(srvc) = &srvc_unit.specific {
-                                let Ok(mut guard) = srvc.state.try_write() else {
-                                    continue;
-                                };
-                                let mut_state = &mut *guard;
-                                let status = srvc_unit.common.status.read().unwrap();
-
-                                let old_flags =
-                                    nix::fcntl::fcntl(*fd, nix::fcntl::FcntlArg::F_GETFL).unwrap();
-                                let old_flags = nix::fcntl::OFlag::from_bits(old_flags).unwrap();
-                                let mut new_flags = old_flags.clone();
-                                new_flags.insert(nix::fcntl::OFlag::O_NONBLOCK);
-                                nix::fcntl::fcntl(*fd, nix::fcntl::FcntlArg::F_SETFL(new_flags))
-                                    .unwrap();
-
-                                ////
-                                let bytes = match nix::unistd::read(*fd, &mut buf[..]) {
-                                    Ok(b) => b,
-                                    Err(nix::Error::EWOULDBLOCK) => 0,
-                                    Err(e) => panic!("{}", e),
-                                };
-                                ////
-                                nix::fcntl::fcntl(*fd, nix::fcntl::FcntlArg::F_SETFL(old_flags))
-                                    .unwrap();
-
-                                mut_state.srvc.stderr_buffer.extend(&buf[..bytes]);
-                                mut_state.srvc.log_stderr_lines(&name, &status).unwrap();
-                            }
-                        }
-                    }
-                }
-            }
+            // a unit being stopped closed its socket meanwhile; the next round won't have it
+            Err(nix::Error::EBADF) => trace!("Notification socket closed while selecting"),
             Err(e) => {
                 warn!("Error while selecting: {}", e);
             }

@@ -40,6 +40,7 @@ installed once and linked to the paths images and scripts already use:
 | `/usr/lib/systemd-lite/systemd-lite` | the binary |
 | `/sbin/init` or `/usr/lib/systemd/systemd` | link: the service manager |
 | `/usr/bin/systemctl` | link: `systemctl` (only if the image has no real one) |
+| `/usr/bin/journalctl` | link: explains where the logs are (optional) |
 
 For example:
 
@@ -99,19 +100,45 @@ grace period with it.
 
 ### Logging
 
-There is no journal. systemd-lite logs to stdout, and each service's output goes to
-stdout/stderr prefixed with the unit name and state, so it ends up in the container
-log:
+There is no journal: everything goes to the container's output, where `kubectl logs`
+and log collectors pick it up. Every line says where it came from:
 
 ```
-[2026-12-05][15:54:12][systemd_lite::units::unit][INFO] Started nginx.service
-[2026-12-05][15:54:12][systemd_lite::units::unit][INFO] Started myapp.service
-[myapp.service][Started(Running)] listening on :8080
-[myapp.service][Started(Running)][STDERR] warning: no config file, using defaults
+systemd-lite: Started nginx.service                       (stderr)
+systemd-lite: Started myapp.service                       (stderr)
+myapp.service: listening on :8080                         (stdout)
+myapp.service: no config file, using defaults             (stderr)
+sshd[41]: Server listening on 0.0.0.0 port 22.            (stdout)
+sshd[52]: error: maximum authentication attempts exceeded (stderr)
 ```
 
-`StandardOutput=`/`StandardError=` set to `journal`, `syslog`, `kmsg` or `tty` are
-treated as this default; `null`, `file:`, `append:` and `truncate:` work as in systemd.
+- **The streams are kept apart.** systemd-lite's own messages go to stderr, and so does
+  each service's stderr. A service's stdout goes to stdout. Log collectors, which see
+  each line's stream, can tell the services' output from the supervisor's.
+- **syslog works.** Daemons like cron and sshd log through syslog(3), not stdout.
+  systemd-lite receives what is sent to `/dev/log` (which it creates as PID 1 if the
+  image has none) and to journald's socket (`sd_journal_print()`). These lines are
+  labelled `name[pid]`. Messages at warning level and worse go to stderr, the rest to
+  stdout. If another program already listens there, systemd-lite leaves it alone.
+- **Levels.** A service can mark a line's level with a `<N>` prefix, as `sd-daemon.h`
+  does (`<3>` is an error); the prefix is removed. `SyslogLevel=` sets the level of
+  unmarked lines (default `info`), and `SyslogLevelPrefix=no` turns the prefixes off.
+  The level shows in the JSON format; it doesn't change a line's stream.
+- **JSON.** With `SYSTEMD_LITE_LOG_FORMAT=json` every line is a JSON object, which
+  Loki, Fluent Bit or Cloud Logging read as structured fields:
+
+  ```json
+  {"source":"myapp.service","level":"err","stream":"stdout","msg":"disk full"}
+  {"source":"sshd","pid":41,"level":"info","stream":"stdout","msg":"Server listening on 0.0.0.0 port 22."}
+  ```
+
+- A last line without a newline is still logged when the process exits. Lines longer
+  than 48 KiB are split, like journald does.
+- `StandardOutput=`/`StandardError=` set to `journal`, `syslog`, `kmsg` or `tty` mean
+  the default above. `null`, `file:`, `append:` and `truncate:` work as in systemd, and
+  `StandardError=` goes wherever `StandardOutput=` goes unless it is set itself.
+- `journalctl` (linked like `systemctl`) prints a note that the logs are in the
+  container's output and exits 0, so scripts calling it carry on.
 
 ### Environment
 
@@ -183,7 +210,10 @@ is read if it exists. Environment variables win.
 | `SYSTEMD_LITE_PASS_ENVIRONMENT` | `pass_environment` | `true` | pass the container's environment to all services (`false`: only `PassEnvironment=` names) |
 | `SYSTEMD_LITE_FAILURE_ACTION` | `failure_action` | `exit` | what a unit failing for good does without its own `FailureAction=`: `exit` or `none` |
 | `SYSTEMD_LITE_SHUTDOWN_TIMEOUT` | `shutdown_timeout` | `25` | seconds allowed for stopping everything |
-| `SYSTEMD_LITE_LOG_LEVEL` | `log_level` | `info` | `error`, `warn`, `info`, `debug` or `trace` |
+| `SYSTEMD_LITE_LOG_LEVEL` | `log_level` | `info` | systemd-lite's own messages: `off`, `error`, `warn`, `info`, `debug` or `trace` |
+| `SYSTEMD_LITE_LOG_FORMAT` | `log_format` | `text` | `text` or `json` (see [Logging](#logging)) |
+| `SYSTEMD_LITE_SYSLOG` | `syslog` | `true` | receive syslog and journal messages |
+| `SYSTEMD_LITE_JOURNAL_DIR` | `journal_dir` | `/run/systemd/journal` | where the syslog (`dev-log`) and journal (`socket`) sockets go |
 | `SYSTEMD_LITE_NOTIFICATIONS_DIR` | `notifications_dir` | `/run/systemd-lite/notify` | where the `sd_notify` sockets go |
 
 `systemd-lite --dry-run` loads the units, prints which ones would be started and
@@ -224,7 +254,7 @@ warning and ignored, so real distribution unit files load.
   `Restart=` (all policies), `RestartSec=`, `TimeoutStartSec=`, `TimeoutStopSec=`,
   `TimeoutSec=`, `NotifyAccess=`, `Sockets=`
 - Process settings: `User=`, `Group=`, `SupplementaryGroups=`, `Environment=`,
-  `EnvironmentFile=`, `PassEnvironment=`, `UnsetEnvironment=`, `WorkingDirectory=`, `StandardOutput=`, `StandardError=`,
+  `EnvironmentFile=`, `PassEnvironment=`, `UnsetEnvironment=`, `WorkingDirectory=`, `StandardOutput=`, `StandardError=`, `SyslogLevel=`, `SyslogLevelPrefix=`,
   `RuntimeDirectory=`, `StateDirectory=`, `CacheDirectory=`, `LogsDirectory=`,
   `ConfigurationDirectory=` (and their `*Mode=`), `RuntimeDirectoryPreserve=`
 - `[Socket]`: `ListenStream=`, `ListenDatagram=`, `ListenSequentialPacket=`,
@@ -249,6 +279,8 @@ Settings that need cgroups, namespaces or privileges a container doesn't have:
 - `+`/`!` on `ExecStart=` (accepted, but the main process still runs as `User=`)
 - `sd_notify` messages other than `READY=1` and `STATUS=` (`MAINPID=`, `RELOADING=1`,
   `WATCHDOG=1`, ...)
+- Several `ExecStart=` lines in a `Type=oneshot` service
+- `IgnoreSIGPIPE=no` (services always start with `SIGPIPE` ignored, systemd's default)
 
 ## Deliberate differences from systemd
 
@@ -257,6 +289,8 @@ Settings that need cgroups, namespaces or privileges a container doesn't have:
   `SIGTERM`, so systemd-lite treats it as shutdown.
 - **A unit failing for good stops the container** by default (see above).
 - **Services inherit the container's environment** (see [Environment](#environment)).
+- **Logs go to the container's output**, not a journal: services' stdout to stdout,
+  everything else to stderr (see [Logging](#logging)).
 - **No cgroups.** Each service runs in its own session and process group, and that is
   how its processes are found and killed. A daemon that calls `setsid()` again escapes
   this; for `Type=forking` services the daemon's own process group is used instead.
@@ -272,11 +306,12 @@ tools/e2e-debian.sh                   # a Debian image with systemd-lite as PID 
 ```
 
 `tests/lifecycle.rs` runs the binary against small unit sets and checks how it ends:
-start limits, `FailureAction=`/`SuccessAction=` exit statuses, conditions, signals.
+start limits, `FailureAction=`/`SuccessAction=` exit statuses, conditions, signals,
+the environment and the log output.
 `tools/e2e-debian.sh` downloads `debian:trixie-slim`, installs nginx, openssh-server
 and cron, runs systemd-lite as PID 1 in fresh PID, mount, network and UTS namespaces
-(roughly what a container runtime does), checks the services, kills sshd to test the
-restart, and stops the container with `SIGTERM` and then `SIGRTMIN+3`.
+(roughly what a container runtime does), checks the services and that sshd's and cron's
+syslog messages reach the container's output, kills sshd to test the restart, and stops the container with `SIGTERM` and then `SIGRTMIN+3`.
 
 ## License and credits
 

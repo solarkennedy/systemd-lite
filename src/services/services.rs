@@ -5,7 +5,6 @@ use super::start_service::*;
 use crate::runtime_info::*;
 use crate::units::*;
 
-use std::io::Write;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::io::RawFd;
 use std::os::unix::net::UnixDatagram;
@@ -54,8 +53,6 @@ pub struct Service {
     pub stdout: Option<StdIo>,
     pub stderr: Option<StdIo>,
     pub notifications_buffer: String,
-    pub stdout_buffer: Vec<u8>,
-    pub stderr_buffer: Vec<u8>,
 }
 
 #[derive(Clone, Eq, PartialEq, Hash, Debug)]
@@ -183,7 +180,7 @@ impl Service {
             super::prepare_service::prepare_service(
                 self,
                 conf,
-                name,
+                &id,
                 &run_info.config.notification_sockets_dir,
             )
             .map_err(|e| ServiceErrorReason::PreparingFailed(e))?;
@@ -481,23 +478,27 @@ impl Service {
                         ))
                     }
                 };
-                {
-                    let unit = run_info.unit_table.get(&id).unwrap();
-                    let status = &*unit.common.status.read().unwrap();
-                    use std::io::Read;
-                    if let Some(stream) = &mut child.stderr {
+                // only when the service has no output pipes of its own
+                use std::io::Read;
+                for (stream, kind) in [
+                    (child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read>), crate::output::Stream::Stderr),
+                    (child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read>), crate::output::Stream::Stdout),
+                ] {
+                    if let Some(mut stream) = stream {
                         let mut buf = Vec::new();
-                        let _bytes = stream.read_to_end(&mut buf).unwrap();
-                        self.stderr_buffer.extend(buf);
-                        self.log_stderr_lines(name, status).unwrap();
-                    }
-                    if let Some(stream) = &mut child.stdout {
-                        let mut buf = Vec::new();
-                        let _bytes = stream.read_to_end(&mut buf).unwrap();
-                        self.stdout_buffer.extend(buf);
-                        self.log_stdout_lines(name, status).unwrap();
+                        let _ = stream.read_to_end(&mut buf);
+                        crate::output::emit_captured(
+                            &crate::output::PipeSettings {
+                                unit: id.clone(),
+                                stream: kind,
+                                level: conf.exec_config.syslog_level,
+                                parse_prefix: conf.exec_config.syslog_level_prefix,
+                            },
+                            &buf,
+                        );
                     }
                 }
+                crate::output::process_exited(&id);
 
                 run_info
                     .pid_table
@@ -592,60 +593,6 @@ impl Service {
         res
     }
 
-    pub fn log_stdout_lines(&mut self, name: &str, status: &UnitStatus) -> std::io::Result<()> {
-        let mut prefix = String::new();
-        prefix.push('[');
-        prefix.push_str(name);
-        prefix.push(']');
-        prefix.push_str(&format!("[{:?}]", *status));
-        prefix.push(' ');
-        let mut outbuf: Vec<u8> = Vec::new();
-        while self.stdout_buffer.contains(&b'\n') {
-            let split_pos = self.stdout_buffer.iter().position(|r| *r == b'\n').unwrap();
-            let (line, lines) = self.stdout_buffer.split_at(split_pos + 1);
-
-            // drop \n at the end of the line
-            let line = &line[0..line.len() - 1].to_vec();
-            self.stdout_buffer = lines.to_vec();
-            if line.is_empty() {
-                continue;
-            }
-            outbuf.clear();
-            outbuf.extend(prefix.as_bytes());
-            outbuf.extend(line);
-            outbuf.push(b'\n');
-            std::io::stdout().write_all(&outbuf)?;
-        }
-        Ok(())
-    }
-    pub fn log_stderr_lines(&mut self, name: &str, status: &UnitStatus) -> std::io::Result<()> {
-        let mut prefix = String::new();
-        prefix.push('[');
-        prefix.push_str(&name);
-        prefix.push(']');
-        prefix.push_str(&format!("[{:?}]", *status));
-        prefix.push_str("[STDERR]");
-        prefix.push(' ');
-
-        let mut outbuf: Vec<u8> = Vec::new();
-        while self.stderr_buffer.contains(&b'\n') {
-            let split_pos = self.stderr_buffer.iter().position(|r| *r == b'\n').unwrap();
-            let (line, lines) = self.stderr_buffer.split_at(split_pos + 1);
-
-            // drop \n at the end of the line
-            let line = &line[0..line.len() - 1].to_vec();
-            self.stderr_buffer = lines.to_vec();
-            if line.is_empty() {
-                continue;
-            }
-            outbuf.clear();
-            outbuf.extend(prefix.as_bytes());
-            outbuf.extend(line);
-            outbuf.push(b'\n');
-            std::io::stderr().write_all(&outbuf).unwrap();
-        }
-        Ok(())
-    }
 }
 
 enum WaitResult {

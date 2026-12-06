@@ -133,6 +133,10 @@ pub struct ParsedExecSection {
     pub group: Option<String>,
     pub stdout_path: Option<StdIoOption>,
     pub stderr_path: Option<StdIoOption>,
+    /// SyslogLevel=: level of output lines without a `<N>` prefix (default info).
+    pub syslog_level: u8,
+    /// SyslogLevelPrefix=: whether `<N>` prefixes are parsed (default yes).
+    pub syslog_level_prefix: bool,
     pub supplementary_groups: Vec<String>,
     pub environment: Option<EnvVars>,
     pub environment_files: Vec<EnvironmentFile>,

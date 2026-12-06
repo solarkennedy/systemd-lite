@@ -13,10 +13,8 @@ use crate::socket_activation;
 use crate::units;
 
 pub fn run_service_manager() {
-    let cli_args = CliArgs::try_parse().unwrap_or_else(|e| {
-        unrecoverable_error(e.to_string());
-        unreachable!();
-    });
+    // prints --help/--version or a usage error itself (logging isn't set up yet)
+    let cli_args = CliArgs::parse();
 
     if let Some(path) = &cli_args.conf {
         if !path.exists() {
@@ -208,6 +206,7 @@ fn start_signal_handler_thread(
 use clap::Parser;
 
 #[derive(Parser, Debug)]
+#[command(version)]
 struct CliArgs {
     #[clap(short, long, value_parser)]
     conf: Option<std::path::PathBuf>,

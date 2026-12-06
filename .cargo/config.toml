@@ -1,0 +1,5 @@
+# Static arm64 builds link with Rust's bundled lld, so no cross toolchain is needed:
+#   rustup target add aarch64-unknown-linux-musl
+#   cargo build --release --target aarch64-unknown-linux-musl --features linux_eventfd --bin systemd-lite
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"

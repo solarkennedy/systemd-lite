@@ -19,15 +19,32 @@ after a crash and shuts down cleanly on `SIGTERM` or `SIGRTMIN+3` (see
 systemd-lite is a fork of [rustysd](https://github.com/KillingSpark/rustysd) by Moritz
 Borcherding.
 
-## Building
+## Getting it
 
-You need Rust 1.85 or newer. For a static binary that runs in any image:
+Releases have static binaries for amd64 and arm64 on the
+[releases page](https://github.com/solarkennedy/systemd-lite/releases), with a
+`SHA256SUMS` file. The arm64 binary is built but not yet tested.
+
+To build it yourself you need Rust 1.85 or newer:
 
 ```sh
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --locked --target x86_64-unknown-linux-musl \
     --features linux_eventfd --bin systemd-lite
 # -> target/x86_64-unknown-linux-musl/release/systemd-lite
+```
+
+For arm64, use `aarch64-unknown-linux-musl`; it links with Rust's own linker, so no
+cross compiler is needed.
+
+Release builds are reproducible. To check that a release's binaries come from its
+source:
+
+```sh
+git checkout v0.3.0
+tools/build-release.sh
+curl -sL https://github.com/solarkennedy/systemd-lite/releases/download/v0.3.0/SHA256SUMS \
+    | diff - dist/SHA256SUMS
 ```
 
 ## Using it in an image
@@ -45,22 +62,19 @@ installed once and linked to the paths images and scripts already use:
 For example:
 
 ```Dockerfile
-FROM rust:1 AS build
-RUN rustup target add x86_64-unknown-linux-musl
-COPY . /src
-WORKDIR /src
-RUN cargo build --release --locked --target x86_64-unknown-linux-musl \
-        --features linux_eventfd --bin systemd-lite
-
 FROM debian:trixie-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends nginx openssh-server cron \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=build /src/target/x86_64-unknown-linux-musl/release/systemd-lite \
-     /usr/lib/systemd-lite/systemd-lite
+ARG TARGETARCH
+ADD --chmod=755 https://github.com/solarkennedy/systemd-lite/releases/download/v0.3.0/systemd-lite-${TARGETARCH} \
+    /usr/lib/systemd-lite/systemd-lite
 RUN ln -sf /usr/lib/systemd-lite/systemd-lite /sbin/init
 ENTRYPOINT ["/sbin/init"]
 ```
+
+`TARGETARCH` is set by `docker buildx`/BuildKit (`amd64` or `arm64`), so the same
+Dockerfile works for both.
 
 Packages enable their services when installed (Debian's `deb-systemd-helper` creates
 the `.wants/` links without systemd running), so there is usually nothing else to do.
@@ -296,6 +310,21 @@ Settings that need cgroups, namespaces or privileges a container doesn't have:
   this; for `Type=forking` services the daemon's own process group is used instead.
 - **`Requires=`** also stops the requiring units when a required service exits for
   good, which systemd only does for `BindsTo=`.
+
+## Releasing
+
+Releases are cut locally; GitHub only stores them.
+
+```sh
+tools/release.sh 0.3.0 --dry-run   # everything except commit, tag, push and publish
+tools/release.sh 0.3.0
+```
+
+The script checks that `master` is clean and pushed, sets the version, runs the tests
+and the Debian container test, builds both binaries with `tools/build-release.sh` (a
+pinned toolchain, so the binaries are reproducible), then tags, pushes, and creates the
+GitHub Release with `gh`, with the binaries, `SHA256SUMS` and notes listing the commits
+since the last release.
 
 ## Tests
 
